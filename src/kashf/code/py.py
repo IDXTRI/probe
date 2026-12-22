@@ -249,8 +249,7 @@ class Reader(ast.NodeVisitor):
         self.out.imports.append((module, node.lineno, self.here))
         for a in node.names:
             self.names[a.asname or a.name] = f"{module}.{a.name}" if module.strip(".") else a.name
-            if node.level and not node.module:
-                self.out.imports.append((module + a.name, node.lineno, self.here))
+            self.out.imports.append((f"{module}.{a.name}" if module.strip(".") else module + a.name, node.lineno, self.here))  # it may be a file
 
     def visit_Assign(self, node: ast.Assign) -> None:
         v = self.value(node.value)

@@ -30,6 +30,7 @@ pythonpath = ["src", "tests"]
 
 [tool.ruff]
 line-length = 150
+extend-exclude = ["tests/blind_samples.py"]  # written by someone else, kept as it was
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
 ignore = ["E501", "SIM102", "SIM905"]  # pattern and sentence tables read better on one line

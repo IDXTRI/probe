@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 import blind_samples as blind  # noqa: E402
+
 from kashf.model import Entry, Report  # noqa: E402
 from kashf.scan import scan_tree  # noqa: E402
 from kashf.unpack import Tree  # noqa: E402

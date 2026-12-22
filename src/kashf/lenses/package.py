@@ -37,6 +37,29 @@ class Package:
         self.r, self.files = report, files
         self.sources: dict[str, Source] = {}
         self.when: dict[str, dict[str, str]] = {}  # file -> {scope: when}, for code that runs by itself
+        self.loaded: set[str] | None = None
+        own = re.sub(r"[-_.]+", "_", report.about.get("name", "").rsplit("/", 1)[-1].lower())
+        self.own = f"{own}/" if own else "\0"
+
+    def aside(self, path: str) -> bool:
+        """Tests, examples and documentation. The package's own top folder never counts, whatever it is called."""
+        short = path[len(self.own):] if path.lower().startswith(self.own) else path
+        return bool(TESTS.search(short))
+
+    def is_loaded(self, path: str) -> bool:
+        """Does ordinary code of the package load this file from a test or example folder? Worked out only when it matters."""
+        if self.loaded is None:
+            self.loaded = set()
+            todo = [p for p in self.files if p.endswith((".py", ".pyw", *JS)) and not self.aside(p) and len(self.files[p].data) < MB]
+            while todo:
+                p = todo.pop()
+                s = self.source(p)
+                for module, _, _ in s.imports if s else ():
+                    target = self.resolve(p, module)
+                    if target and target not in self.loaded and self.aside(target):
+                        self.loaded.add(target)
+                        todo.append(target)
+        return path in self.loaded
 
     def text(self, path: str) -> str:
         return self.files[path].data.decode("utf-8-sig", "replace")
@@ -49,7 +72,7 @@ class Package:
                 self.r.gaps.append(Gap("too-long", path))
                 return None
             s = py.read(self.text(path)) if path.endswith((".py", ".pyw")) else js.read(self.text(path))
-            if not s.parsed and not TESTS.search(path):
+            if not s.parsed and not self.aside(path):
                 self.r.gaps.append(Gap("not-parsed", path))
             self.sources[path] = s
         return self.sources[path]
@@ -168,23 +191,25 @@ class Package:
     def code(self, path: str) -> None:
         data = self.files[path].data
         text = self.text(path)
-        in_tests = bool(TESTS.search(path))
         marks = self.when.get(path, {})
-        top = marks.get("", "called" if in_tests else "import")
-        if not (in_tests and not marks):
-            for f in rules.judge_text(text, path, top):
-                self.r.add(f)
-        if path not in self.sources and not WORTH.search(data):
-            return
-        s = self.source(path)
-        if s is None or in_tests and not marks:
-            return
-        loaded = s.auto_scopes()
+        aside = self.aside(path) and not marks
+        found = rules.judge_text(text, path, marks.get("", "import"))
+        facts: list[Fact] = []
+        if path in self.sources or WORTH.search(data):
+            if (s := self.source(path)) is not None:
+                loaded = s.auto_scopes()
 
-        def when(scope: str) -> str:
-            return marks.get(scope) or ("import" if scope in loaded else "called")
+                def when(scope: str) -> str:
+                    return marks.get(scope) or ("import" if scope in loaded else "called")
 
-        self.verdicts(s, path, when, text.splitlines())
+                v = rules.judge(s, path, when, text.splitlines())
+                found += v.findings
+                facts = v.facts
+        if aside and (not found or not self.is_loaded(path)):
+            return
+        self.r.facts += facts
+        for f in found:
+            self.r.add(f)
 
     def everything(self) -> None:
         for path, entry in self.files.items():
@@ -197,7 +222,7 @@ class Package:
                     self.r.gaps.append(Gap("program", path))
             if path.endswith((".py", ".pyw", *JS)):
                 self.code(path)
-            elif path.endswith(SCRIPT) and path not in self.when and not TESTS.search(path):
+            elif path.endswith(SCRIPT) and path not in self.when and not self.aside(path):
                 self.script(path, "called")
             elif path.endswith((".pyc", ".node", ".wasm")) and not data.startswith((b"\x7fELF", b"MZ", b"\xcf\xfa")):
                 self.r.gaps.append(Gap("program", path))
@@ -211,17 +236,17 @@ def rank(when: str) -> int:
 
 def npm(report: Report, tree: Tree) -> None:
     files = strip_root(tree.files)
-    p = Package(report, files)
     try:
-        manifest = json.loads(p.text("package.json"))
+        manifest = json.loads(files["package.json"].data.decode("utf-8-sig", "replace"))
         if not isinstance(manifest, dict):
             raise ValueError
     except (KeyError, ValueError, RecursionError):
         manifest = {}
         report.gaps.append(Gap("no-manifest", "package.json"))
-    raw = p.text("package.json").splitlines() if "package.json" in files else []
     report.about.setdefault("name", str(manifest.get("name", "")))
     report.about.setdefault("version", str(manifest.get("version", "")))
+    p = Package(report, files)
+    raw = p.text("package.json").splitlines() if "package.json" in files else []
 
     scripts = manifest.get("scripts")
     scripts = scripts if isinstance(scripts, dict) else {}
@@ -256,15 +281,15 @@ def npm(report: Report, tree: Tree) -> None:
 
 def python(report: Report, tree: Tree, kind: str) -> None:
     files = strip_root(tree.files) if kind == "sdist" else tree.files
-    p = Package(report, files)
     meta = next((f for f in files if f.endswith(".dist-info/METADATA") or f == "PKG-INFO"), "")
     if meta:
-        head = p.text(meta).split("\n\n")[0]
+        head = files[meta].data.decode("utf-8", "replace").split("\n\n")[0]
         for key in ("Name", "Version"):
             if m := re.search(rf"^{key}: *(.+)$", head, re.M):
                 report.about.setdefault(key.lower(), m[1].strip())
         for m in re.finditer(r"^Requires-Dist: *(\S+) *@ *(\S+)", head, re.M):
             report.add(Finding("outside-registry", "look", meta, 0, rules.show(m[0]), "install", {"what": m[1]}))
+    p = Package(report, files)
     runs = False
     if kind == "sdist":
         if "setup.py" in files:
@@ -289,7 +314,7 @@ def python(report: Report, tree: Tree, kind: str) -> None:
     for path in files:
         base = path.rsplit("/", 1)[-1]
         at_top = "/" not in path or re.match(r"[^/]+\.data/(purelib|platlib)/[^/]+$", path)
-        in_source = kind == "sdist" and not TESTS.search(path) and "!/" not in path
+        in_source = kind == "sdist" and not p.aside(path) and "!/" not in path
         if path.endswith(".pth") and (at_top or in_source):
             startup(p, path)
         elif base in ("sitecustomize.py", "usercustomize.py") and (at_top or in_source):
