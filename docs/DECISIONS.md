@@ -27,7 +27,7 @@ If you do this for a living, use those. PROBE is for the person about to press E
 - **Known holes: a short hand-checked list** with ranges from the [NVD](https://nvd.nist.gov). A version number cannot show whether the maker fixed it quietly, and the report says so.
 - **A name close to a famous one is only a note,** unless the package also runs code during installation.
 - **A work limit per package,** counted in pieces of code and not in seconds, so the result is the same on every computer. Code that runs by itself is read first, so filling a package with junk does not hide an install script.
-- **The name** stands for Package, ROuter and Binary Examiner. The working name was Kashf.
+- **The name** stands for Package, ROuter and Binary Examiner.
 - **Warm light page by default,** with a dark switch. The page may not load or send anything (a strict content policy), because it shows text from hostile files.
 - **Samples are inert.** Ours and the blind ones stop at their first line and point to `.invalid` addresses. They are kept as text inside Python files, so nobody can install one by accident.
 

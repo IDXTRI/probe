@@ -14,10 +14,10 @@ def elf(*texts: str) -> bytes:
     return b"\x7fELF\x01\x01\x01" + bytes(57) + b"\0".join(t.encode() for t in texts) + bytes(600)
 
 
-# hash of "admin" made with: openssl passwd -1 -salt kashf001 admin
+# hash of "admin" made with: openssl passwd -1 -salt probe001 admin
 ROOT: dict[str, str | bytes] = {
     "etc/passwd": "root:x:0:0:root:/root:/bin/sh\nsupport:x:0:0:helper:/:/bin/sh\nnobody:x:99:99::/:/bin/false\n",
-    "etc/shadow": "root:$1$kashf001$FHHijCuRgkjiq6mkF58W6.:18000:0:99999:7:::\nsupport::18000:0:99999:7:::\nnobody:*:18000:0:99999:7:::\n",
+    "etc/shadow": "root:$1$probe001$JY2XXjC4c5GY2cCVccDb6/:18000:0:99999:7:::\nsupport::18000:0:99999:7:::\nnobody:*:18000:0:99999:7:::\n",
     "etc/init.d/rcS": "#!/bin/sh\nmount -t proc proc /proc\ntelnetd -l /bin/sh &\n/usr/sbin/httpd -h /www\n",
     "etc/config/system": "config system\n\toption hostname 'HomeRouter'\n\toption remote_management '1'\n",
     "etc/ssl/server.key": FAKE_KEY,

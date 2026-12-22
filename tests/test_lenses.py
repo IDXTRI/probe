@@ -92,7 +92,7 @@ def test_eicar(tmp_path: Path) -> None:
 
 # made with: openssl passwd -1|-apr1|-5|-6 -salt ab1cdEF9 WORD
 @pytest.mark.parametrize("word,stored", [
-    ("admin", crypt.md5crypt("admin", "ab1cdEF9") and "$1$kashf001$FHHijCuRgkjiq6mkF58W6."), ("", ""),
+    ("admin", crypt.md5crypt("admin", "ab1cdEF9") and "$1$probe001$JY2XXjC4c5GY2cCVccDb6/"), ("", ""),
 ])
 def test_default_password(word: str, stored: str) -> None:
     assert crypt.guess(stored) == word

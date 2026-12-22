@@ -1,5 +1,5 @@
 """
-Blind test fixtures for the Kashf static scanner.
+Blind test fixtures for the PROBE static scanner.
 
 Written without having seen the scanner's detection logic. Every "suspicious"
 sample is a harmless imitation of a real supply-chain-attack pattern: network
