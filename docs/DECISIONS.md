@@ -24,6 +24,8 @@ If you do this for a living, use those. PROBE is for the person about to press E
 - **`.pth` files are treated as programs.** Python runs their `import` lines at every start. [MITRE lists this as T1546.018](https://attack.mitre.org/techniques/T1546/018). The lines setuptools itself writes are recognised by their exact text.
 - **tree-sitter for JavaScript.** Python can parse Python, but guessing at JavaScript with patterns gives too many false alarms. These are the only two dependencies.
 - **The password check is not a cracker.** It tries about 50 factory defaults, the ones an attacker tries first, and skips entries that would take long.
+- **A password setting is a name and a value and nothing else on the line.** Before the real image, sentences and program code were read as passwords. In program code the value must also be in quotes.
+- **Versions stored apart.** The real Dropbear and dnsmasq keep their version on its own, away from the program name. My invented samples did not show that, so old versions would have been missed.
 - **Known holes: a short hand-checked list** with ranges from the [NVD](https://nvd.nist.gov). A version number cannot show whether the maker fixed it quietly, and the report says so.
 - **A name close to a famous one is only a note,** unless the package also runs code during installation.
 - **A work limit per package,** counted in pieces of code and not in seconds, so the result is the same on every computer. Code that runs by itself is read first, so filling a package with junk does not hide an install script.
@@ -37,7 +39,8 @@ If you do this for a living, use those. PROBE is for the person about to press E
 2. A separate AI agent wrote `tests/blind_samples.py`. It was told not to look at the detector.
 3. A linter printed about five fragments of that file on my screen before scoring. So the blind score is taken from the commit in step 1, which is older than that.
 4. Everything fixed afterwards is reported as a second number, which is no longer blind.
-5. After fixing, the detector was committed again (`ff17109`). Then a new list of 79 well-known packages, 20 new harmless samples and 2 new clean images were scored once. Nothing in the detector changed after that.
+5. After fixing, the detector was committed again (`ff17109`). Then a new list of 79 well-known packages, 20 new harmless samples and 2 new clean images were scored once. The package part has not changed since.
+6. Later the firmware part met its first real image, OpenWrt 25.12.7 for the Archer C7 v5 (checksum verified, not included here). The first result was 1 right finding out of 26. The rules were then fixed on that same image, so its clean result now is not a blind score.
 
 A second set of planted problems was planned too. The agent writing it was stopped by a safety filter, and I did not try to get around that. So there is no blind number for how well the fixed version finds new tricks.
 

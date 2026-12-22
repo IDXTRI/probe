@@ -17,11 +17,16 @@ KEY = re.compile(rb"-----BEGIN ((?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KE
 KEY_FILES = re.compile(r"(dropbear_\w+_host_key|ssh_host_\w+_key)$")
 SHELLS = r"(?:/\S*/)?(?:ba|a|da)?sh\b"
 TEXT_PLACES = re.compile(r"(^|/)(etc|www|web|usr/share|usr/lib/lua|usr/etc|etc_ro|mnt|home|var|opt|config|init|sbin|bin|usr/s?bin|root)(/|$)")
+SECRET_NAME = r"[\w.-]*(?:passw(?:or)?d|pwd|passphrase|psk|secret|api_?key|token|community)[\w.-]*"
+# A setting is a name and a value and nothing else on the line. That leaves out sentences and program code.
 SECRET_LINE = re.compile(
-    r"""(?ix)^[^\#;]*?\b([\w.-]*(?:passw(?:or)?d|passwd|pwd|passphrase|psk|secret|api_?key|token|community)[\w.-]*)
-        ['"]?\s*(?:=|:|\s)\s*["']?([^\s"'<>;,]{3,80})["']?""")
+    rf"""(?ix)^(?:(?:export|local|readonly|set|option|var|const|let)\s+)?["']?({SECRET_NAME})["']?
+        \s*(?:=|:|\s)\s*(["']?)([^\s"'<>;,]{{3,80}})\2\s*[,;]?\s*(?:\#.*)?$""")
+SECRET_INSIDE = re.compile(rf"""(?i)(?:^|[\s,;&?'"-])({SECRET_NAME})=(["']?)([^\s"'<>;,&]{{3,80}})\2""")  # mount -o user=a,password=b
+CODE = re.compile(r"\.(uc|ut|lua|py|php|asp|pl|json|tmpl|tpl)$")  # here a value without quotes is a variable
+ABOUT = re.compile(r"(?i)(file|path|dir|len|length|size|type|mode|hash|policy|expire\w*|timeout|age|min|max)$")  # wpa_psk_file, password_length
 NOT_SECRET = re.compile(r"^(\$|%|\{|<|/|\*+$|x+$|none$|null$|true$|false$|yes$|no$|on$|off$|auto$|required$|sufficient$|include$|password$|passwd$|file$|files$|compat$"
-                        r"|open$|disabled?$|enabled?$|\w+\(|pam_|option$|text$|input|string|\d$|and$|for$|the$|is$|not$|to$|or$|must$|\w+\.(so|conf|html?|js|lua|sh|c|key|pem|crt)$)", re.I)
+                        r"|open$|bool$|string$|u?integer$|list$|disabled?$|enabled?$|\w+\(|pam_|option$|text$|input|string|\d$|and$|for$|the$|is$|not$|to$|or$|must$|\w+\.(so|conf|html?|js|lua|sh|c|key|pem|crt)$)", re.I)
 WIDE = re.compile(r"\b0\.0\.0\.0\b|\[::\]")
 
 
@@ -337,8 +342,10 @@ class Device:
             self.setting(path, n, bare)
 
     def setting(self, path: str, n: int, row: str) -> None:
-        if (m := SECRET_LINE.search(row)) and not NOT_SECRET.match(m[2]) and not re.search(r"\$\(|`|\bread\b|\bgrep\b|\bsed\b|\bif\b|\[ ", row):
-            name, value = m[1], m[2]
+        m = SECRET_LINE.search(row) or SECRET_INSIDE.search(row)
+        if m and not NOT_SECRET.match(m[3]) and not ABOUT.search(m[1]) and (m[2] or not CODE.search(path)) \
+                and not re.search(r"\$\(|`|\bread\b|\bgrep\b|\bsed\b|\bif\b|\[ ", row):
+            name, value = m[1], m[3]
             simple = value.lower() in {w.lower() for w in crypt.DEFAULTS if w} or value.lower() in ("admin", "public", "private")
             if value.startswith("$") or crypt.style(value) != "strong" and value.startswith(("!", "*")):
                 return
@@ -366,7 +373,7 @@ class Device:
             known = m[2] in crypt.DEFAULTS
             self.add("default-setting" if known else "password-in-file", "stop" if known else "look", path, n, row if known else f"{m[1]}:***",
                      what=m[1], word=m[2] if known else "")
-        if "wireless" in path and (m := re.search(r"\bkey\s+['\"]?([^'\"\s]{8,63})", row)) and not re.search(r"\bnone\b", low):
+        if "wireless" in path and (m := re.search(r"^(?:option\s+)?key\s+['\"]?([^'\"\s]{8,63})['\"]?$", row)) and not re.search(r"\bnone\b", low):
             known = m[1] in crypt.DEFAULTS or m[1].isdigit()
             self.add("default-setting" if known else "password-in-file", "stop" if known else "note", path, n, row if known else row.replace(m[1], "***"),
                      what="Wi-Fi", word=m[1] if known else "")
@@ -385,6 +392,11 @@ def look(report: Report, tree: Tree) -> None:
     if not tree.files:
         report.gaps.append(Gap("nothing-opened", report.name))
     device.run()
+    if not any(f.kind == "contains" and f.what.startswith("Linux ") for f in report.facts):  # the kernel stayed closed: its label names the version
+        for part in report.parts:
+            if part.kind == "uimage" and (m := re.search(r"Linux-(\d+\.\d+\.\d+)", part.note)):
+                device.program(report.name, f"Linux version {m[1]}".encode())
+                break
     for path, entry in tree.files.items():
         if rules.EICAR.encode() in entry.data[:4096]:
             report.add(Finding("eicar", "stop", path, 1))

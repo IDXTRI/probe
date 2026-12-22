@@ -6,6 +6,8 @@ The part I care about most is the score. Another AI agent wrote 40 harmless imit
 
 I also ran it on well-known packages it had never seen. The first version wrongly told me to stop on 6 of 100. The final one did it on 1 of 79.
 
+Then I gave it its first real router image, and 25 of its 26 warnings were wrong. Invented test files had hidden that from me. After fixing it, one warning is left, and it is true.
+
 It never says a file is safe. The best result is "nothing found".
 
 What would you want to look inside before installing it?

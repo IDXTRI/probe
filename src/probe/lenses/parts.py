@@ -99,6 +99,13 @@ def affected(program: Program, version: str) -> list[Hole]:
     return [h for h in program.holes if key(h.first or "0") <= v <= key(h.last)]
 
 
+# Real programs often keep the version on its own and put the sentence together when they print it.
+APART = {
+    "Dropbear SSH": (_p(rb"Dropbear (?:server |sshd )?v%s|SSH-2\.0-dropbear"), _p(rb"(?<![\w.])(20[12]\d\.\d\d|0\.[45]\d)\0")),
+    "dnsmasq": (_p(rb"[Dd]nsmasq version %s|dnsmasq-%s"), _p(rb"(?<![\w.%-])(2\.\d\d)(?:rc\d+|test\d+)?\0")),
+}
+
+
 def find(data: bytes) -> list[tuple[Program, str, int]]:
     """(program, version, offset) for each version text in a file."""
     out = []
@@ -106,4 +113,6 @@ def find(data: bytes) -> list[tuple[Program, str, int]]:
         if m := p.version.search(data):
             version = next(g for g in m.groups() if g).decode("ascii", "replace")
             out.append((p, version, m.start()))
+        elif p.name in APART and APART[p.name][0].search(data) and (m := APART[p.name][1].search(data)):
+            out.append((p, m[1].decode("ascii"), m.start()))
     return out

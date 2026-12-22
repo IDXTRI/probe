@@ -170,3 +170,27 @@ def test_the_blind_samples_stay_found() -> None:
 
     assert sum(verdict(dict(s.files)) != "nothing" for s in blind.SUSPICIOUS) >= 36
     assert [s.name for s in blind.HARMLESS if verdict(dict(s.files)) != "nothing"] == []
+
+
+@pytest.mark.parametrize("path,row,rule", [
+    ("etc/config/a", "option password 'hunter2x'", "password-in-file"), ("etc/a.conf", "admin_password=S0mething", "password-in-file"),
+    ("etc/a.conf", "wpa_passphrase = 12345678 # default", "default-setting"), ("etc/init.d/a", "mount -o username=cam,password=Zx81aa //nas/x", "password-in-file"),
+    ("usr/share/a.lua", "password = 'hunter2x',", "password-in-file"),
+    # seen in a real OpenWrt image, none of them a password
+    ("usr/share/a.uc", "password: pass,", ""), ("usr/share/a.ut", "token          : ctx.token,", ""), ("etc/init.d/a", "'PasswordAuth:bool' \\", ""),
+    ("etc/profile.d/a.sh", "There is no root password defined on this device!", ""), ("etc/banner", "* passwd   change root's password", ""),
+    ("etc/uci-defaults/a", "json_get_vars root_password_hash root_password_hash", ""),
+    ("usr/share/a.json", '"description": "Lookup PSK2 Keys up via a Radius server",', ""),
+])
+def test_a_password_setting_looks_like_a_setting(path: str, row: str, rule: str) -> None:
+    found = {f.rule for f in scan_bytes("a.bin", cpio({"bin/busybox": b"\x7fELF" + bytes(600), "etc/passwd": "root:x:0:0::/:/bin/sh\n", path: row + "\n"})).findings}
+    assert found == ({rule} if rule else set())
+
+
+def test_versions_the_way_real_programs_store_them() -> None:
+    def seen(data: bytes) -> list[tuple[str, str]]:
+        return [(p.name, v) for p, v, _ in parts.find(b"\x7fELF\0" + data + b"\0")]
+
+    assert seen(b"Copyright\0\x002.76\0\0Dnsmasq version %s  %s\n") == [("dnsmasq", "2.76")]
+    assert seen(b"2016.73\0SSH-2.0-dropbear\0Dropbear v%s") == [("Dropbear SSH", "2016.73")]
+    assert seen(b"2.76\0two numbers in some other program") == []

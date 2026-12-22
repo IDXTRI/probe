@@ -62,6 +62,8 @@ False alarms on well-known real packages, where a "stop" is always wrong:
 
 A second set of 20 unseen harmless packages and 2 clean images gave no false alarm. There is no second blind set with planted problems: the agent writing it was stopped by a safety filter.
 
+**One real router image:** OpenWrt 25.12.7 for the TP-Link Archer C7 v5. PROBE opened its file system (1,083 files) in about 2 seconds. On the first try 25 of its 26 findings were wrong, mostly code and sentences read as passwords. After fixing that, one finding is left and it is true: `root` has no password until the owner sets one. It also names the versions of Linux, BusyBox, Dropbear, dnsmasq and U-Boot tools inside.
+
 Run them yourself with `python scripts/score.py` and `python scripts/normal.py fresh -v`. How the scores were kept honest is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## Limits
@@ -70,7 +72,7 @@ Run them yourself with `python scripts/score.py` and `python scripts/normal.py f
 - It still misses code that damages files on a certain date, a tool that sends its own logins to a second address, a text helper that quietly looks for crypto wallet addresses, and unsafe loading of a model file.
 - It follows whole objects, not single fields. That is why prisma is flagged: it passes all settings to a function that sends only one.
 - Compiled programs are listed but not analysed.
-- The firmware part was tested only on small images made for this project, never on a real router's file. Encrypted firmware cannot be opened, and the report says so.
+- The firmware part was tested on small images made for this project and on one real OpenWrt image, which I also used for fixing. Expect wrong findings on other makers' files. In that image the compressed kernel stayed closed. Whatever cannot be opened is listed in the report.
 - Very large packages reach a work limit. Code that runs by itself is read first, and the report lists what was not followed.
 - It works next to your antivirus and does not replace it.
 

@@ -169,7 +169,7 @@ GAPS: dict[str, Pair] = {
     "too-deep": ("Too many archives inside each other", "أرشيفات متداخلة أكثر من اللازم"), "damaged": ("Damaged or unusual, could not be read", "تالف أو غير معتاد، تعذرت قراءته"),
     "password": ("Locked with a password", "مقفل بكلمة مرور"), "not-parsed": ("Code we could not fully follow, checked as plain text", "كود لم نستطع تتبعه كاملًا، وفُحص كنص عادي"),
     "program": ("A ready-made program. We cannot see what it does", "برنامج جاهز لا نستطيع رؤية ما يفعله"), "no-manifest": ("The package description is missing or broken", "وصف الحزمة مفقود أو تالف"),
-    "no-reader": ("A storage format we cannot open yet", "صيغة تخزين لا نستطيع فتحها بعد"), "noise": ("Looks like encrypted data", "يبدو كبيانات مشفّرة"),
+    "no-reader": ("A storage format we cannot open yet", "صيغة تخزين لا نستطيع فتحها بعد"), "noise": ("Compressed or encrypted data we cannot open", "بيانات مضغوطة أو مشفّرة لا نستطيع فتحها"),
     "nothing-opened": ("No files could be opened", "لم نستطع فتح أي ملف"), "cut-short": ("The image ends too early", "الصورة تنتهي قبل أوانها"),
     "budget": ("Unpacking was stopped because it grew too large", "أوقفنا فك الضغط لأن الحجم صار كبيرًا جدًا"),
     "no-lens": ("There is no lens for this kind of file yet", "لا توجد عدسة لهذا النوع من الملفات بعد"),
@@ -179,7 +179,7 @@ PARTS: dict[str, Pair] = {
     "trx": ("Outer wrapper (TRX)", "غلاف خارجي (TRX)"), "uimage": ("Start-up header (uImage)", "ترويسة الإقلاع (uImage)"), "files-squashfs": ("File system (SquashFS)", "نظام ملفات (SquashFS)"),
     "files-cpio": ("File system (cpio)", "نظام ملفات (cpio)"), "packed-gzip": ("Packed data (gzip)", "بيانات مضغوطة (gzip)"), "packed-xz": ("Packed data (xz)", "بيانات مضغوطة (xz)"),
     "packed-lzma": ("Packed data (lzma)", "بيانات مضغوطة (lzma)"), "packed-bzip2": ("Packed data (bzip2)", "بيانات مضغوطة (bzip2)"), "empty": ("Empty space", "مساحة فارغة"),
-    "noise": ("Unreadable, maybe encrypted", "غير مقروء، ربما مشفّر"), "other": ("Unknown data", "بيانات غير معروفة"), "ubi": ("Flash storage (UBI)", "ذاكرة فلاش (UBI)"),
+    "noise": ("Compressed or encrypted", "مضغوط أو مشفّر"), "other": ("Unknown data", "بيانات غير معروفة"), "ubi": ("Flash storage (UBI)", "ذاكرة فلاش (UBI)"),
     "jffs2": ("Flash storage (JFFS2)", "ذاكرة فلاش (JFFS2)"), "squashfs-old": ("Old file system", "نظام ملفات قديم"), "romfs": ("File system (romfs)", "نظام ملفات (romfs)"),
     "cramfs": ("File system (cramfs)", "نظام ملفات (cramfs)"),
 }
