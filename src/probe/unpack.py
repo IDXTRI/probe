@@ -162,9 +162,10 @@ STREAMS: list[tuple[bytes, str, Callable[[bytes, Budget], tuple[bytes, int]]]] =
 STREAM_ERRORS = (zlib.error, lzma.LZMAError, OSError, EOFError, ValueError, MemoryError)
 
 
-def open_stream(data: bytes, budget: Budget) -> tuple[str, bytes, int] | None:
+def open_stream(data: bytes, budget: Budget, known: str = "") -> tuple[str, bytes, int] | None:
+    """"known" is the packing that a header around the data names, for data whose first bytes do not show it."""
     for magic, name, reader in STREAMS:
-        if data.startswith(magic):
+        if data.startswith(magic) or name == known:
             try:
                 out, used = reader(data, budget)
             except STREAM_ERRORS:
@@ -270,7 +271,7 @@ def read_cpio(data: bytes, budget: Budget) -> tuple[Tree, int]:
         if name == "TRAILER!!!":
             break
         budget.count()
-        kind = stat.S_IFMT(mode)
+        kind = stat.S_IFMT(mode & 0xFFFF)
         if kind == stat.S_IFLNK:
             tree.put(name, Entry(b"", mode & 0o7777, data[body_at:end].decode("utf-8", "replace")))
         elif kind == stat.S_IFREG:

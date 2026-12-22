@@ -9,13 +9,16 @@ import tomllib
 from collections.abc import Callable, Iterable
 
 from ..code import js, py, rules, shell, tables
-from ..code.events import Source
+from ..code.events import DATA, Source
 from ..model import Entry, Fact, Finding, Gap, Report
 from ..unpack import MB, Budget, TooBig, Tree, nested
 from .names import near
 
-JS = (".js", ".cjs", ".mjs", ".jsx")
+JS = (".js", ".cjs", ".mjs", ".jsx", ".ts", ".cts", ".mts", ".tsx")
+CODE = (".py", ".pyw", *JS)
 SCRIPT = (".sh", ".bash", ".ps1", ".bat", ".cmd")
+TOOLS = ((r"node|nodejs|bun|deno|tsx|ts-node", "js"), (r"py|pythonw?[\d.]*|\{\}", "py"), (r"(ba|z|da|a)?sh|source|\.", "sh"))
+RUNS_FILE = re.compile(r"(^|\.)(fork|Worker|run_path|run_module)$")
 PROGRAMS = ((b"\x7fELF", "Linux"), (b"MZ", "Windows"), (b"\xcf\xfa\xed\xfe", "macOS"), (b"\xca\xfe\xba\xbe", "macOS"))
 TESTS = re.compile(r"(^|/)(tests?|testing|__tests__|spec|examples?|docs?(_\w+)?|benchmarks?|fixtures?|samples?|demo)(/|$)|(^|/)(conftest|test_\w+|\w+_test)\.py$"
                    r"|\.(test|spec)\.\w+$", re.I)
@@ -40,26 +43,29 @@ class Package:
         self.when: dict[str, dict[str, str]] = {}  # file -> {scope: when}, for code that runs by itself
         self.loaded: set[str] | None = None
         self.left = WORK
+        self.langs: dict[str, str] = {}  # files whose ending does not tell their language
+        self.entries: set[str] = set()  # what other code gets when it loads the package
+        self.npm_scripts: dict[str, str] = {}
         self.commands: set[str] = set()  # files that run only when the user types their command
         own = re.sub(r"[-_.]+", "_", report.about.get("name", "").rsplit("/", 1)[-1].lower())
         self.own = f"{own}/" if own else "\0"
 
     def aside(self, path: str) -> bool:
         """Tests, examples and documentation. The package's own top folder never counts, whatever it is called."""
-        short = path[len(self.own):] if path.lower().startswith(self.own) else path
+        short = re.sub(r"^[^/]+\.data/(purelib|platlib)/|^src/", "", path)
+        short = short[len(self.own):] if short.lower().startswith(self.own) else short
         return bool(TESTS.search(short))
 
     def is_loaded(self, path: str) -> bool:
         """Does ordinary code of the package load this file from a test or example folder? Worked out only when it matters."""
         if self.loaded is None:
             self.loaded = set()
-            todo = [p for p in self.files if p.endswith((".py", ".pyw", *JS)) and not self.aside(p) and len(self.files[p].data) < MB]
+            todo = [p for p in self.files if (p.endswith(CODE) and not self.aside(p) or p in self.entries) and len(self.files[p].data) < MB]
             while todo:
                 p = todo.pop()
                 s = self.source(p)
-                for module, _, _ in s.imports if s else ():
-                    target = self.resolve(p, module)
-                    if target and target not in self.loaded and self.aside(target):
+                for target, _ in self.starts(p, s) if s else ():
+                    if target not in self.loaded and self.aside(target):
                         self.loaded.add(target)
                         todo.append(target)
         return path in self.loaded
@@ -74,7 +80,7 @@ class Package:
             if len(data) > MAX_PARSE or self.left <= 0:
                 self.r.gaps.append(Gap("too-long", path))
                 return None
-            s = py.read(self.text(path)) if path.endswith((".py", ".pyw")) else js.read(self.text(path), min(js.MAX_STEPS, self.left))
+            s = py.read(self.text(path)) if self.language(path) == "py" else js.read(self.text(path), min(js.MAX_STEPS, self.left))
             self.left -= s.steps
             if not s.parsed and not self.aside(path):
                 self.r.gaps.append(Gap("not-parsed", path))
@@ -92,6 +98,11 @@ class Package:
             path, scopes = todo.pop()
             if path not in self.files:
                 continue
+            if self.language(path) == "sh":
+                if path not in self.when:
+                    self.when[path] = {"": when}
+                    self.script(path, when)
+                continue
             seen = self.when.setdefault(path, {})
             s = self.source(path)
             if s is None:
@@ -103,17 +114,11 @@ class Package:
             seen.update({sc: when for sc in fresh})
             handed = {name for sc in fresh for name in s.called.get(sc, ())}
             handed |= {c.name.rpartition(".")[2] for c in s.calls if c.scope in fresh and "." in c.name}
-            for module, _, scope in s.imports:
-                if scope in fresh and (target := self.resolve(path, module)):
-                    todo.append((target, ("", *sorted(handed))))
-            # node other.js, python other.py
-            for c in s.calls:
-                if c.scope in fresh and tables.PROCESS_CALLS.match(c.name):
-                    todo += [(t, ("", "__main__")) for t in self.mentioned(rules.command_text(c), path)]
+            todo += [(t, ("", "__main__") if alone else ("", *sorted(handed))) for t, alone in self.starts(path, s, fresh)]
 
     def resolve(self, path: str, module: str) -> str:
         here = posixpath.dirname(path)
-        if path.endswith((".py", ".pyw")):
+        if self.language(path) == "py":
             up = len(module) - len(module.lstrip("."))
             base = module.lstrip(".").replace(".", "/")
             for _ in range(max(0, up - 1)):
@@ -130,24 +135,96 @@ class Package:
         stem = posixpath.normpath(posixpath.join(here, module))
         return next((c for c in (stem, *(stem + e for e in JS), *(f"{stem}/index{e}" for e in JS)) if c in self.files), "")
 
-    def mentioned(self, command: str, path: str = "") -> list[str]:
-        """Files of this package named in a command line."""
+    def mentioned(self, command: str, path: str = "", folder: str = "") -> list[str]:
+        """Files of this package that a command line starts. How a file is started decides its language, not its ending."""
         out = []
-        for word in re.split(r"[\s\"'();&|<>=,]+", command):
-            word = re.sub(r"^\{\}/|^\./", "", word)
-            if not word or len(word) > 200:
+        here = [folder]
+        for part in re.split(r"&&|\|\||[;|\n]", command):
+            words = [re.sub(r"^\{\}/|^\./", "", w) for w in re.split(r"[\s\"'()&<>=,]+", part) if w]
+            words = [w for w in words if not re.match(r"^(env|exec|npx|cross-env|sudo|-y|--yes|\w+_\w+|[A-Z]+)$", w)]
+            if not words:
                 continue
-            for base in (posixpath.dirname(path), ""):
-                c = posixpath.normpath(posixpath.join(base, word))
-                hit = next((x for x in (c, *(c + e for e in JS), *(f"{c}/index{e}" for e in JS)) if x in self.files), "")
-                if hit and hit.endswith((*JS, ".py", *SCRIPT)):
-                    out.append(hit)
-                    break
+            if words[0] == "cd" and len(words) > 1:
+                here = [posixpath.normpath(posixpath.join(here[0], words[1])), folder]
+                continue
+            tool = posixpath.basename(words[0]).lower().removesuffix(".exe")
+            lang = next((v for k, v in TOOLS if re.fullmatch(k, tool)), "")
+            script = False  # only the first file after "node" is started, the others are its input
+            for i, word in enumerate(words):
+                if len(word) > 200 or i == 0 and lang:
+                    continue
+                loads = lang and i and words[i - 1] in ("-r", "--require", "--import", "--loader", "-m")
+                known = word.endswith((*CODE, *SCRIPT))
+                if word.startswith("-") or not known and lang and script and not loads:
+                    continue
+                hit = self.locate(word, [posixpath.dirname(path), *here])
+                if not hit and lang == "py" and loads:
+                    hit = self.locate(word.replace(".", "/") + ".py", here) or self.locate(word.replace(".", "/") + "/__main__.py", here)
+                if not hit or not hit.endswith((*CODE, *SCRIPT)) and not lang and not (i == 0 and self.language(hit)):
+                    continue
+                if lang and not hit.endswith((*CODE, *SCRIPT)):
+                    self.langs.setdefault(hit, lang)
+                script = script or not loads
+                out.append(hit)
         return out
+
+    def locate(self, word: str, folders: Iterable[str]) -> str:
+        for base in folders:
+            c = posixpath.normpath(posixpath.join(base, word))
+            if hit := next((x for x in (c, *(c + e for e in JS), *(f"{c}/index{e}" for e in JS)) if x in self.files), ""):
+                return hit
+        return ""
+
+    def language(self, path: str) -> str:
+        """js, py, sh or nothing. By how it is started, then by its ending, then by its first line."""
+        if path in self.langs:
+            return self.langs[path]
+        if path.endswith((".py", ".pyw")):
+            return "py"
+        if path.endswith(JS):
+            return "" if path.endswith((".d.ts", ".d.mts", ".d.cts")) else "js"
+        if path.endswith(SCRIPT):
+            return "sh"
+        first = self.files[path].data[:120].split(b"\n")[0]
+        if not first.startswith(b"#!"):
+            return ""
+        return "py" if b"python" in first else "js" if re.search(rb"\b(node|bun|deno)\b", first) else "sh" if re.search(rb"\b(ba|z|da|a)?sh\b", first) else ""
+
+    def starts(self, path: str, s: Source, scopes: set[str] | None = None) -> list[tuple[str, bool]]:
+        """Files of this package that this code loads or starts, and whether they run as a program of their own."""
+        out = []
+        for module, _, scope in s.imports:
+            if (scopes is None or scope in scopes) and (target := self.resolve(path, module)):
+                self.odd(target, path)
+                out.append((target, False))
+        for c in s.calls:
+            if scopes is not None and c.scope not in scopes:
+                continue
+            if RUNS_FILE.search(c.name):  # fork(file), new Worker(file), runpy.run_path(file)
+                word = re.sub(r"^(\{\})?/", "", c.text(0))
+                target = self.locate(word, [posixpath.dirname(path), ""]) if word else ""
+                if not target and word and "run_module" in c.name:
+                    target = self.resolve(path, word)
+                if target:
+                    self.odd(target, path)
+                    out.append((target, True))
+            elif tables.EXEC_CALLS.match(c.name) and DATA in c.all().tags:  # exec(open(beside this file).read())
+                for t in s.texts:
+                    if t.scope == c.scope and "." in t.value and (target := self.locate(re.sub(r"^(\{\})?/", "", t.value), [posixpath.dirname(path)])):
+                        self.odd(target, path)
+                        out.append((target, False))
+            elif tables.PROCESS_CALLS.match(c.name):
+                out += [(t, True) for t in self.mentioned(rules.command_text(c), path)]
+        return out
+
+    def odd(self, target: str, path: str) -> None:
+        """require("./data.dat") runs the file as code, whatever it is called."""
+        if not self.language(target) and not target.endswith((".json", ".node", ".wasm", ".css")):
+            self.langs[target] = self.language(path) or "js"
 
     # -- judging --
 
-    def command(self, command: str, path: str, line: int, when: str, label: str) -> None:
+    def command(self, command: str, path: str, line: int, when: str, label: str, folder: str = "", depth: int = 0) -> None:
         """A command line that the package manager itself runs."""
         self.r.facts.append(Fact("runs", f"{label}: {rules.show(command, 160)}", path, line, when))
         for rule, detail in shell.judge(command):
@@ -163,11 +240,12 @@ class Package:
             code = (flag[2] or flag[3])[1:-1].replace('\\"', '"')
             s = js.read(code) if flag[2] else py.read(code)
             self.verdicts(s, path, lambda _: when, [code] * 1, line)
-        for target in self.mentioned(command):
-            if target.endswith(SCRIPT):
-                self.script(target, when)
-            else:
-                self.mark(target, when, ("", "__main__"))
+        for target in self.mentioned(command, folder=folder):
+            self.mark(target, when, ("", "__main__"))
+        # "npm run setup" starts another line of the same list
+        for m in re.finditer(r"\b(?:npm|pnpm|yarn|bun)\s+(?:run(?:-script)?\s+)?(?:-\S+\s+)*([\w:.-]+)", command):
+            if depth < 5 and not folder and m[1] in self.npm_scripts:
+                self.command(self.npm_scripts[m[1]], path, line, when, m[1], depth=depth + 1)
 
     def script(self, path: str, when: str) -> None:
         for line, command in shell.lines(self.text(path)):
@@ -181,11 +259,7 @@ class Package:
             if when in rules.QUIET:
                 for target in self.mentioned(command, path):
                     if target != path and target not in self.when:
-                        if target.endswith(SCRIPT):
-                            self.when[target] = {"": when}
-                            self.script(target, when)
-                        else:
-                            self.mark(target, when, ("", "__main__"))
+                        self.mark(target, when, ("", "__main__"))
 
     def verdicts(self, s: Source, path: str, when: Callable[[str], str], lines: list[str], line: int = 0) -> None:
         v = rules.judge(s, path, when, lines)
@@ -198,16 +272,18 @@ class Package:
         data = self.files[path].data
         text = self.text(path)
         marks = self.when.get(path, {})
-        aside = self.aside(path) and not marks
-        if self.r.lens == "pypi" and path.endswith(JS) and not marks:
+        aside = self.aside(path) and not marks and path not in self.entries
+        if self.r.lens == "pypi" and self.language(path) == "js" and not marks:
             # Python does not run this. It is for a web page, so only the checks on plain text apply.
             for f in [] if aside else rules.judge_text(text, path, "called"):
                 self.r.add(f)
             return
         found = rules.judge_text(text, path, marks.get("", "import"))
         facts: list[Fact] = []
-        if path in self.sources or WORTH.search(data):
+        if path in self.sources or path in self.langs or WORTH.search(data):
             if (s := self.source(path)) is not None:
+                if not aside:
+                    self.starts(path, s)  # notes the files with strange endings
                 loaded = s.auto_scopes()
 
                 def when(scope: str) -> str:
@@ -232,19 +308,43 @@ class Package:
                 if data.startswith(magic) and len(data) > 512:
                     self.r.facts.append(Fact("contains", system, path))
                     self.r.gaps.append(Gap("program", path))
-            if path.endswith((".py", ".pyw", *JS)):
+            lang = self.language(path)
+            if lang in ("js", "py"):
                 code.append(path)
-            elif path.endswith(SCRIPT) and path not in self.when and not self.aside(path):
+                if not path.endswith(CODE):
+                    self.commands.add(path)  # a program without an ending is for typing its name
+            elif lang == "sh" and path not in self.when and not self.aside(path):
                 self.script(path, "called")
             elif path.endswith((".pyc", ".node", ".wasm")) and not data.startswith((b"\x7fELF", b"MZ", b"\xcf\xfa")):
                 self.r.gaps.append(Gap("program", path))
         # What runs by itself first, then small files: if the work limit is reached, it is on huge bundles.
         for path in sorted(code, key=lambda p: (p not in self.when, self.aside(p), len(self.files[p].data))):
             self.code(path)
+        # Files with a strange ending that the code loads. Reading them can turn up more of them.
+        done = set(code)
+        while more := [p for p, lang in self.langs.items() if p not in done and lang in ("js", "py")]:
+            done.update(more)
+            for path in more:
+                self.code(path)
 
 
 def rank(when: str) -> int:
     return ("install", "startup", "import", "called", "").index(when)
+
+
+def entry_points(manifest: dict[str, object]) -> list[str]:
+    """What require("name") or import "name" loads."""
+    out: list[str] = []
+    todo: list[object] = [manifest.get("main") or "index", manifest.get("module"), manifest.get("exports")]
+    while todo and len(out) < 500:
+        v = todo.pop()
+        if isinstance(v, str) and "*" not in v:
+            out.append(v)
+        elif isinstance(v, dict):
+            todo += [x for k, x in v.items() if k != "types"]
+        elif isinstance(v, list):
+            todo += v
+    return out
 
 
 # --- npm -------------------------------------------------------------------------------------------------------------
@@ -262,9 +362,14 @@ def npm(report: Report, tree: Tree) -> None:
     report.about.setdefault("version", str(manifest.get("version", "")))
     p = Package(report, files)
     raw = p.text("package.json").splitlines() if "package.json" in files else []
+    found = {p.locate(word, [""]) for word in entry_points(manifest)}
+    p.entries = {f for f in found if f}
+    for f in p.entries:
+        p.odd(f, "x.js")
 
     scripts = manifest.get("scripts")
     scripts = scripts if isinstance(scripts, dict) else {}
+    p.npm_scripts = {k: v for k, v in scripts.items() if isinstance(v, str)}
     runs = False
     for step in STEPS:
         command = scripts.get(step)
@@ -274,6 +379,15 @@ def npm(report: Report, tree: Tree) -> None:
             p.command(command, "package.json", line, "install", step)
             if not USUAL.match(command):
                 report.add(Finding("install-script", "note", "package.json", line, rules.show(command), "install", {"what": step}))
+    # Packages carried inside this one get their install scripts run too
+    for path in [f for f in files if re.search(r"(^|/)node_modules/(@[^/]+/)?[^/]+/package\.json$", f)][:500]:
+        try:
+            theirs = json.loads(p.text(path)).get("scripts", {})
+        except (ValueError, AttributeError, RecursionError):
+            continue
+        for step in STEPS if isinstance(theirs, dict) else ():
+            if isinstance(theirs.get(step), str):
+                p.command(theirs[step], path, 1, "install", step, folder=posixpath.dirname(path))
     if "binding.gyp" in files:
         gyp = p.text("binding.gyp")
         if not any(isinstance(scripts.get(s), str) for s in ("preinstall", "install")):

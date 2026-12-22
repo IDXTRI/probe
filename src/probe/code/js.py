@@ -7,12 +7,17 @@ import tree_sitter_javascript
 from tree_sitter import Language, Node, Parser
 
 from . import tables
-from .events import DECODED, HERE, MIXED, TYPED, UNKNOWN, Call, Source, Text, Value, concat, decode, merge, split_address, widen
+from .events import DECODED, ENV, HERE, MIXED, TYPED, UNKNOWN, Call, Source, Text, Value, concat, decode, merge, split_address, widen
 
 LANG = Language(tree_sitter_javascript.language())
 FUNCTIONS = {"function_declaration", "function_expression", "arrow_function", "method_definition", "generator_function",
              "generator_function_declaration", "function"}
 ESCAPE = re.compile(r"\\(u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|\r?\n|.)", re.S)
+# Property names that still mean the whole environment: info.env, data.body
+WHOLE = re.compile(r"(?i)^(env\w*|environ\w*|vars|data|body|payload|info|result|value|all|\w*[eE]nv|forEach|map|filter|reduce|join|toString|entries|then)$")
+# Methods of texts, lists and streams: the result still holds what the object held
+KEEPS = re.compile(r"^(slice|substr|substring|split|replace|replaceAll|trim\w*|to[A-Z]\w*|concat|pad\w+|repeat|normalize|keys|values|sort|reverse|flat|flatMap|find\w*"
+                   r"|at|shift|pop|push|splice|some|every|catch|finally|json|text|buffer|arrayBuffer|blob|end|write|send|pipe|encode|update|digest|final|read\w{0,4}|get\w{0,3}|next)$")
 MAX_STEPS = 700_000  # pieces of syntax to follow in one file, a few seconds of work
 SIMPLE = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
 
@@ -35,6 +40,7 @@ class Reader:
         self.scope: list[str] = []
         self.vars: list[dict[str, Value]] = [{}]
         self.known: dict[int, Value] = {}
+        self.bodies: dict[str, tuple[list[str], Node]] = dict(before.bodies) if before else {}
         self.depth = 0
         self.steps = 0
         self.limit = MAX_STEPS
@@ -134,6 +140,8 @@ class Reader:
             op = self.src(node.child_by_field_name("operator") or node)
             if op == "+":
                 both = concat(a, b)
+                if both.text is None and re.search(r"[/\\]", a.text or b.text or ""):  # os.homedir() + "/.ssh/id_rsa": the known half still says a lot
+                    both = Value(f"{a.text if a.text is not None else '{}'}{b.text if b.text is not None else '{}'}", both.tags, hidden=both.hidden)
                 if split_address(a, b):
                     self.out.splits.append((node.start_point[0] + 1, self.here, both.text or ""))
                 if both.text is not None and both.text not in (a.text, b.text) and len(both.text) > 3:
@@ -194,6 +202,10 @@ class Reader:
             return Value(tags=tables.env_name_tags(prop))
         if base.name in ("global", "globalThis", "window", "self", "module"):
             return Value(name=prop)
+        if prop == "default" and base.name in tables.MODULES:
+            return base
+        if ENV in base.tags and not WHOLE.match(prop):  # one named field of it, not all of it
+            return Value(None, base.tags - {ENV} | tables.env_name_tags(prop), f"{base.name or '?'}.{prop}")
         if prop in ("value", "elements") and not base.name.startswith(("process", "Object")):
             return Value(None, base.tags | {TYPED})
         name = f"{base.name}.{prop}" if base.name else f"?.{prop}"
@@ -217,7 +229,7 @@ class Reader:
         if fn is not None and fn.type in ("member_expression", "subscript_expression"):
             recv = self.value(fn.child_by_field_name("object"))
         target = self.value(fn) if fn is not None else UNKNOWN
-        name = target.name.removeprefix("node:")
+        name = "import" if fn is not None and fn.type == "import" else target.name.removeprefix("node:")
         method = name.rpartition(".")[2]
         how = method
         if method in ("call", "apply", "bind") and name.count(".") >= 1:
@@ -226,13 +238,16 @@ class Reader:
 
         plain = [a for a in arg_nodes if a.type not in FUNCTIONS]
         values = {a.id: self.value(a) for a in plain}
+        if ENV in recv.tags and method and not WHOLE.match(method) and not KEEPS.match(method):  # info.readVersion(): its own answer, not all of info
+            recv = Value(recv.text, recv.tags - {ENV}, recv.name, recv.hidden)
         given = merge(recv, *values.values())
         source = tables.source_tags(name)
         # Functions passed to a call run with what that call produces: get(url, r => ...), promise.then(r => ...)
         returned = UNKNOWN
         for a in arg_nodes:
             if a.type in FUNCTIONS:
-                returned = merge(returned, self.function(a, Value(tags=given.tags | source), run=True))
+                module = recv.name if method == "then" and recv.name in tables.MODULES else ""  # import("https").then(m => ...)
+                returned = merge(returned, self.function(a, Value(tags=given.tags | source, name=module), run=True))
         args = [values.get(a.id, UNKNOWN) for a in arg_nodes]
         if how == "call" and method != "call":
             args = args[1:]
@@ -258,6 +273,8 @@ class Reader:
         if local:
             if any(a.tags for a in args):
                 self.params[local] = widen(self.params.get(local, []), args)
+            if any(ENV in a.tags for a in args) and not any(ENV in a.tags and not self.picks(local, i) for i, a in enumerate(args)):
+                given = Value(given.text, given.tags - {ENV}, given.name, given.hidden)
             given = given.tagged(*self.returns.get(local, ()))
             self.out.called.setdefault(self.here, set()).add(local)
         for a, v in zip(arg_nodes, args, strict=False):
@@ -363,6 +380,14 @@ class Reader:
                 old = self.look(self.src(obj))
                 self.put(self.src(obj), Value(None, old.tags | v.tags, old.name), False)
 
+    def picks(self, name: str, index: int) -> bool:
+        """Does this local function only take single fields from that argument? Then the result does not carry all of it."""
+        names, body = self.bodies.get(name, ([], None))
+        if body is None or index >= len(names) or not re.fullmatch(r"[\w$]+", names[index]):
+            return False
+        uses = re.findall(rf"(?<![\w$.]){re.escape(names[index])}(?![\w$])(\s*\??\.\s*[\w$])?", self.src(body))
+        return all(uses)
+
     def function(self, node: Node, param: Value, run: bool, given: list[Value] | None = None, name: str = "") -> Value:
         """Walk a function body. Anonymous functions that run right away belong to the code around them."""
         name_node = node.child_by_field_name("name")
@@ -374,6 +399,8 @@ class Reader:
         params = node.child_by_field_name("parameters") or node.child_by_field_name("parameter")
         if params is not None:
             items = [params] if params.type == "identifier" else params.named_children
+            if name and (body := node.child_by_field_name("body")) is not None:
+                self.bodies[name] = ([self.src(p) for p in items], body)
             for i, p in enumerate(items):
                 known = self.params.get(name, [])
                 self.bind(p, given[i] if given and i < len(given) else Value(tags=param.tags | (known[i] if i < len(known) else frozenset())),

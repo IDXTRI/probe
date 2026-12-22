@@ -112,8 +112,9 @@ def judge(src: Source, path: str, when: Callable[[str], str], source_lines: list
             process.append(c)
             _process(c, add, fact)
         if tables.NET_CALLS.match(c.name) and not tables.LOCAL_NET.match(c.name) or NET in c.recv.tags and method in ("send", "sendall", "write", "end", "post", "put", "request", "sendto", "sendmail"):
-            net.append(c)
-            _network(c, add)
+            if not (c.args and c.args[0].name.endswith("AF_UNIX")):  # a socket between programs on the same computer
+                net.append(c)
+                _network(c, add)
         if tables.WRITE_CALLS.search(c.name) or method == "open" and re.search(r"^[wax]", c.text(1) or c.kwargs.get("mode", Value()).text or ""):
             writes.append(c)
         if tables.KEY_LISTEN.match(c.name):

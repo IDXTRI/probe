@@ -104,7 +104,10 @@ class Image:
         if index not in self.frag_cache:
             if index >= self.sb.frags:
                 raise Damaged("fragment number out of range")
-            (table,) = struct.unpack_from("<Q", self.data, self.sb.frag_table + index // 512 * 8)
+            at = self.sb.frag_table + index // 512 * 8
+            if at + 8 > len(self.data):
+                raise Damaged("fragment table outside the image")
+            (table,) = struct.unpack_from("<Q", self.data, at)
             raw, _, _ = self._read(table, index % 512 * 16, 16)
             start, size, _ = struct.unpack("<QII", raw)
             self.frag_cache[index] = self._block(start, size)

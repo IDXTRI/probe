@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import warnings
 
 from . import tables
@@ -97,6 +98,8 @@ class Reader(ast.NodeVisitor):
                 if isinstance(node.op, ast.Div):  # pathlib: folder / "file"
                     a = Value(a.text + "/", a.tags) if a.text is not None else a
                 both = concat(a, b)
+                if both.text is None and re.search(r"[/\\]", a.text or b.text or ""):  # home + "/.ssh/id_rsa": the known half still says a lot
+                    both = Value(f"{a.text if a.text is not None else '{}'}{b.text if b.text is not None else '{}'}", both.tags, hidden=both.hidden)
                 if split_address(a, b):
                     self.out.splits.append((node.lineno, self.here, both.text or ""))
                 if both.text is not None and both.text not in (a.text, b.text):

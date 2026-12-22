@@ -1,7 +1,7 @@
-"""False alarms on well-known packages. Usage: python scripts/normal.py tune|second|fresh [-v]
+"""False alarms on well-known packages. Usage: python scripts/normal.py tune|second|fresh|last [-v]
 
 "tune" is the list the rules were adjusted on. "second" was scored once with the frozen detector, then used for adjusting too.
-"fresh" was chosen after all adjusting and scored once.
+"fresh" and "last" were each chosen after a freeze and scored once, "fresh" before the second round of work and "last" after it.
 Archives come straight from the registries and are kept in .cache/, with the exact versions in scripts/normal-versions.json.
 """
 from __future__ import annotations
@@ -43,6 +43,14 @@ LISTS = {
         "pypi": "six certifi urllib3 idna attrs packaging python-dateutil pytz markupsafe werkzeug starlette alembic marshmallow lxml "
                 "beautifulsoup4 opencv-python-headless sympy networkx seaborn plotly dash bokeh jsonschema cffi pynacl pyjwt bcrypt invoke "
                 "watchdog pyperclip pyautogui pynput mitmproxy impacket scapy nuitka cython setuptools-scm conan",
+    },
+    "last": {
+        "npm": "ember-cli backbone marked highlight.js sweetalert2 swiper three-stdlib gsap lottie-web socket.io-client http-proxy http-server serve "
+               "nuxt astro gatsby-cli @angular/cli storybook grunt gulp bower yeoman-generator plop verdaccio release-it semantic-release np "
+               "snyk netlify-cli vercel wrangler aws-cdk serverless pkg nexe node-notifier open robotjs usb cpu-features",
+        "pypi": "sentry-sdk loguru structlog httptools uvloop hypercorn locust robotframework behave hypothesis faker factory-boy "
+                "pyarrow polars duckdb dask xarray numba statsmodels lightgbm xgboost transformers tokenizers datasets torchmetrics gradio "
+                "ansible-lint salt supervisor glances streamlink yt-dlp gallery-dl pipx pipenv pdm uv hatch virtualenvwrapper ptpython",
     },
 }
 

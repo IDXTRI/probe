@@ -93,22 +93,25 @@ def take_apart(data: bytes, report: Report, budget: Budget, tree: Tree, base: st
             found.append(Part("files-cpio", at, used, f"{len(inner.files)} files"))
             taken.append((at, at + used))
     if depth < budget.depth:
-        for magic, kind, _ in unpack.STREAMS:
-            for m in re.finditer(re.escape(magic), data):
-                at = m.start()
-                if not free(at) or kind == "lzma" and not _lzma_header(data, at):
-                    continue
-                stream = unpack.open_stream(data[at:], budget)
-                if not stream or len(stream[1]) < 64 or stream[2] < 32:
-                    continue
-                _, body, used = stream
-                taken.append((at, at + used))
-                found.append(Part(f"packed-{kind}", at, used, f"{len(body)} bytes inside"))
-                if unpack.is_tar(body):
-                    keep(unpack.read_tar(body, budget), f"tar-{at:x}")
-                else:
-                    tree.put(f"{base}unpacked-{at:x}", Entry(body))
-                    take_apart(body, report, budget, tree, f"{base}unpacked-{at:x}!/", depth + 1)
+        # A kernel header names the packing of what follows it. Then every place that looks like the start of a packed stream.
+        places = [(p.offset + 64, {1: "gzip", 2: "bzip2", 3: "lzma"}.get(data[p.offset + 31], "")) for p in found if p.kind == "uimage"]
+        named = {at for at, kind in places if kind}
+        places = [(at, kind) for at, kind in places if kind]
+        places += [(m.start(), kind) for magic, kind, _ in unpack.STREAMS for m in re.finditer(re.escape(magic), data)]
+        for at, kind in places:
+            if not free(at) or kind == "lzma" and not _lzma_header(data, at):
+                continue
+            stream = unpack.open_stream(data[at:], budget, kind if at in named else "")
+            if not stream or len(stream[1]) < 64 or stream[2] < 32:
+                continue
+            _, body, used = stream
+            taken.append((at, at + used))
+            found.append(Part(f"packed-{kind}", at, used, f"{len(body)} bytes inside"))
+            if unpack.is_tar(body):
+                keep(unpack.read_tar(body, budget), f"tar-{at:x}")
+            else:
+                tree.put(f"{base}unpacked-{at:x}", Entry(body))
+                take_apart(body, report, budget, tree, f"{base}unpacked-{at:x}!/", depth + 1)
     for magic, kind in ((b"UBI#", "ubi"), (b"sqsh", "squashfs-old"), (b"\x85\x19\x01\xe0", "jffs2"), (b"\x85\x19\x02\xe0", "jffs2"), (b"-rom1fs-", "romfs"),
                         (b"\x45\x3d\xcd\x28", "cramfs")):
         at = data.find(magic)
