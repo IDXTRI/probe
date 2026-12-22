@@ -7,7 +7,7 @@ import tree_sitter_javascript
 from tree_sitter import Language, Node, Parser
 
 from . import tables
-from .events import DECODED, UNKNOWN, Call, Source, Text, Value, concat, decode, merge
+from .events import DECODED, UNKNOWN, Call, Source, Text, Value, concat, decode, merge, widen
 
 LANG = Language(tree_sitter_javascript.language())
 FUNCTIONS = {"function_declaration", "function_expression", "arrow_function", "method_definition", "generator_function",
@@ -227,7 +227,7 @@ class Reader:
         local = self.src(fn) if fn is not None and fn.type == "identifier" else method if name.startswith("this.") else ""
         if local:
             if any(a.tags for a in args):
-                self.params[local] = [a.tags for a in args]
+                self.params[local] = widen(self.params.get(local, []), args)
             given = given.tagged(*self.returns.get(local, ()))
             self.out.called.setdefault(self.here, set()).add(local)
         for a, v in zip(arg_nodes, args, strict=True):

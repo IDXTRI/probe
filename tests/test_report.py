@@ -48,6 +48,11 @@ def test_page_does_not_trust_the_file() -> None:
     assert "default-src 'none'" in html and not re.search(r"(src|href)=[\"']?https?:", html)
 
 
+def test_every_finding_lights_a_tile() -> None:
+    r = scan_bytes("a.tgz", PLANTED["npm-env"][0])
+    assert {f.path for f in r.findings} <= set(r.files) and 'class="tile stop"' in page([r])
+
+
 def test_page_holds_both_languages_and_opens_the_worst() -> None:
     html = page([scan_bytes("a.tgz", ORDINARY["icon"]), scan_bytes("b.tgz", PLANTED["npm-env"][0])], "ar")
     assert 'lang="ar" dir="rtl"' in html and "لا تثبّتها الآن." in html and "Don&#x27;t install this yet." in html

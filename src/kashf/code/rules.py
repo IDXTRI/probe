@@ -134,7 +134,7 @@ def judge(src: Source, path: str, when: Callable[[str], str], source_lines: list
         elif (m := tables.PASTE_HOSTS.search(t.value[:20_000])) and net and when(t.scope) in QUIET:
             add("drop-host", QUIET, (), t.line, t.scope, host=m[0])
         if t.hidden and len(t.value) > 12 and (CODE_WORDS.search(t.value) or tables.URL.search(t.value)) and when(t.scope) in AUTO:
-            if not any(f.rule == "hidden-code" and f.line == t.line for f in out.findings):
+            if not any(f.rule == "hidden-code" and (f.line == t.line or f.values.get("hidden") == show(t.value, 600)) for f in out.findings):
                 add("hidden-text", (), AUTO, t.line, t.scope, hidden=t.value)
 
     auto_net = [c for c in net if when(c.scope) in AUTO]

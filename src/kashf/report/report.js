@@ -13,7 +13,7 @@
   };
   const setTheme = (t) => { root.dataset.theme = t; };
   setLang(root.lang);
-  setTheme(load("kashf-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+  setTheme(load("kashf-theme") || "light");
   $("lang").addEventListener("click", () => setLang(root.lang === "ar" ? "en" : "ar"));
   $("theme").addEventListener("click", () => {
     const t = root.dataset.theme === "dark" ? "light" : "dark";

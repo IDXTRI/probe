@@ -86,6 +86,11 @@ h3{margin:0 0 8px;font-size:16px;font-weight:800}
 .does small,.quiet{color:var(--muted);font-size:13.5px}
 .does small{display:block}
 
+.parts{display:block}
+.parts ul{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
+.parts li,.parts li:first-child{background:var(--surface);border-radius:14px;box-shadow:var(--shadow);padding:12px 16px;border:0}
+.parts li>code{font-weight:600}
+
 .group>h2{display:flex;align-items:baseline;gap:10px}
 .group.stop h2{color:var(--brick)}.group.look h2{color:var(--honey-ink)}
 details.f{background:var(--surface);border-radius:20px;box-shadow:var(--shadow);margin-block:12px;scroll-margin-top:16px}

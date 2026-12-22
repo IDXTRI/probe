@@ -37,6 +37,13 @@ def merge(*values: Value) -> Value:
     return Value(tags=tags)
 
 
+def widen(old: list[frozenset[str]], args: list[Value]) -> list[frozenset[str]]:
+    """What a function has received so far, over all its calls."""
+    n = max(len(old), len(args))
+    none: frozenset[str] = frozenset()
+    return [(old[i] if i < len(old) else none) | (args[i].tags if i < len(args) else none) for i in range(n)]
+
+
 def concat(a: Value, b: Value) -> Value:
     text = None
     if a.text is not None and b.text is not None and len(a.text) + len(b.text) < MAX_TEXT:

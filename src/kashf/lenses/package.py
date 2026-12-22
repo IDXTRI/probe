@@ -384,4 +384,5 @@ def inspect(report: Report, tree: Tree, kind: str, budget: Budget) -> None:
         npm(report, tree)
     else:
         python(report, tree, kind)
-    report.files = {p: len(e.data) or e.size for p, e in tree.files.items()}
+    shown = tree.files if kind == "wheel" else strip_root(tree.files)  # the same paths the findings use
+    report.files = {p: len(e.data) or e.size for p, e in shown.items()}

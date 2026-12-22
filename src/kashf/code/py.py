@@ -5,7 +5,7 @@ import ast
 import warnings
 
 from . import tables
-from .events import DECODED, UNKNOWN, Call, Source, Text, Value, concat, decode, merge
+from .events import DECODED, UNKNOWN, Call, Source, Text, Value, concat, decode, merge, widen
 
 DECODERS = {
     "base64.b64decode": "base64", "base64.urlsafe_b64decode": "base64", "base64.standard_b64decode": "base64",
@@ -170,7 +170,7 @@ class Reader(ast.NodeVisitor):
 
         call = Call(name, args, kwargs, node.lineno, self.here, recv)
         if any(a.tags for a in args):
-            self.params[method] = [a.tags for a in args]
+            self.params[method] = widen(self.params.get(method, []), args)
         if method in self.returns:
             everything = everything.tagged(*self.returns[method])
         self.out.calls.append(call)

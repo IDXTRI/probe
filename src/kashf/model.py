@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 LEVELS = ("stop", "look", "note")
+# Within one level, what a person should read first.
+FIRST = ("secret-theft", "env-theft", "reverse-shell", "destroys", "open-shell", "no-password", "default-password", "left-in-login", "second-root", "telnet")
 WHEN = ("install", "startup", "import", "called")
 
 
@@ -90,6 +92,7 @@ class Report:
         return "stop" if self.at("stop") else "look" if self.at("look") else "nothing"
 
     def finish(self) -> Report:
-        self.findings.sort(key=lambda f: (LEVELS.index(f.level), WHEN.index(f.when) if f.when else 9, f.path, f.line))
+        self.findings.sort(key=lambda f: (
+            LEVELS.index(f.level), FIRST.index(f.rule) if f.rule in FIRST else len(FIRST), WHEN.index(f.when) if f.when else 9, f.path, f.line))
         self.facts = list(dict.fromkeys(self.facts))
         return self

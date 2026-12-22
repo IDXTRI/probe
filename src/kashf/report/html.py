@@ -115,14 +115,14 @@ def _does(r: Report) -> str:
         if len(groups) > limit:
             rows.append(f'<li class="quiet">{count("more", len(groups) - limit)}</li>')
         inner = f"<ul>{''.join(rows)}</ul>" if rows else f'<p class="quiet">{t(UI["none"])}</p>'
-        return f"<div><h3>{t(UI[key])}</h3>{inner}</div>"
+        return inner if key == "contains" else f"<div><h3>{t(UI[key])}</h3>{inner}</div>"
 
     kinds = ["contains"] if r.lens == "firmware" else ["runs", "reads", "starts", "connects"]
     facts = {k: sorted((f for f in r.facts if f.kind == k), key=lambda f: ("install", "startup", "import", "called", "").index(f.when)) for k in kinds}
     if r.lens == "file":
         return ""
     if r.lens == "firmware":
-        return f'<section><h2>{t(UI["contains"])}</h2><div class="does">{panel("contains", facts["contains"], 30)}</div></section>' if facts["contains"] else ""
+        return f'<section><h2>{t(UI["contains"])}</h2><div class="does parts">{panel("contains", facts["contains"], 30)}</div></section>' if facts["contains"] else ""
     return f'<section><h2>{t(UI["does"])}</h2><div class="does">{"".join(panel(k, facts[k]) for k in kinds)}</div></section>'
 
 

