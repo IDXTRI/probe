@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
-from .events import CLIP, ENV, HOST, NET, SECRET
+from .events import CLIP, DATA, ENV, HERE, HOST, LOOSE, NET, SECRET
 
 KEY = "key"  # one named credential from the environment: normal for an API client, odd during installation
 INSTALL_STEPS = {"install", "develop", "build_py", "build_ext", "egg_info", "sdist", "bdist_wheel", "build", "install_lib",
@@ -24,11 +25,12 @@ SECRET_PLACES: list[tuple[str, re.Pattern[str]]] = [(label, re.compile(p, re.I))
     ("saved logins (.netrc)", r"(^|[/\\~{}])[._]netrc$"),
     ("browser passwords", r"\bLogin Data\b|logins\.json$|key[34]\.db$|\bLocal State$"),
     ("browser cookies", r"(Chrome|Edge|Brave|User Data|Default|Network|Chromium|Opera)[^\n]{0,60}[/\\\0]Cookies$|cookies\.sqlite"),
-    ("Discord session", r"discord(canary|ptb)?[/\\\0].{0,40}leveldb"),
+    ("Discord session", r"discord(canary|ptb|\*)?[/\\\0].{0,40}leveldb"),
     ("Telegram session", r"Telegram Desktop[/\\\0]+tdata"),
     ("crypto wallet", r"(Exodus|Electrum|atomic|Ethereum|Coinomi|Bitcoin)[/\\\0].{0,40}(wallet|keystore|leveldb)|wallet\.dat$|exodus\.wallet"
                       r"|nkbihfbeogaeaoehlefnkodbefgpgknn"),
     ("Solana wallet", r"\.config[/\\]solana[/\\]id\.json"),
+    ("project secrets (.env)", r"(^|[/\\])\.env(\.(local|production|development))?$"),
     ("system password file", r"^/etc/shadow$"),
     ("Windows password store", r"Microsoft[/\\](Credentials|Vault|Protect)|config[/\\]SAM$"),
     ("macOS keychain", r"login\.keychain|Library[/\\]Keychains"),
@@ -58,7 +60,7 @@ DROP_HOSTS = re.compile(
     r"|interact\.sh|canarytokens\.(com|org)|ngrok(-free)?\.(io|app|dev)|\.trycloudflare\.com|\.loca\.lt|serveo\.net"
     r"|transfer\.sh|file\.io|gofile\.io|anonfiles\.com|catbox\.moe|0x0\.st|bashupload\.com|temp\.sh"
     r"|pastebin\.com/raw|paste\.ee/r|hastebin\.com/raw|rentry\.co/[\w-]+/raw"
-    r"|discord(app)?\.com/api/(v\d+/)?webhooks/\d+|api\.telegram\.org/bot|\.onion\b|grabify\.link|iplogger\.(org|com)|beeceptor\.com)", re.I)
+    r"|discord(app)?\.com/api/(v\d+/)?webhooks/\d+|api\.telegram\.org/bot\d+|\.onion\b|grabify\.link|iplogger\.(org|com)|beeceptor\.com)", re.I)
 # Pasting for the user is a normal feature, so these count only in code that nobody asked to run.
 PASTE_HOSTS = re.compile(r"\b(dpaste\.com|termbin\.com|paste\.rs|ix\.io|sprunge\.us)\b", re.I)
 ODD_TLD = re.compile(r"^https?://[^/\s:]+\.(xyz|top|tk|ml|ga|cf|gq|zip|mov|click|icu|cyou|quest|rest|sbs|cfd|bond|pw)([:/]|$)", re.I)
@@ -67,10 +69,10 @@ RAW_IP = re.compile(r"^(?:https?|wss?|ftp)://(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(
 
 NET_CALLS = re.compile(
     r"^(requests|httpx|aiohttp|urllib3|urllib\.request|urllib2|http\.client|httplib|httplib2|smtplib|ftplib|paramiko|websocket|websockets"
-    r"|telnetlib|dns\.resolver|pycurl|treq|grequests)(\.|$)|^socket\.(socket|create_connection|gethostbyname|getaddrinfo)"
+    r"|logging\.handlers\.(HTTPHandler|SocketHandler|DatagramHandler)|telnetlib|dns\.resolver|pycurl|treq|grequests)(\.|$)|^socket\.(socket|create_connection|gethostbyname|getaddrinfo)"
     r"|^(https?|http2|net|tls|dgram)\.(request|get|connect|createConnection|Socket|createSocket)\b"
     r"|^(fetch|axios|got|request|node-fetch|undici|superagent|needle|ky|cross-fetch|ws|WebSocket|XMLHttpRequest|bent|phin)(\.|$)"
-    r"|^navigator\.sendBeacon$|^dns\.(promises\.)?(lookup|resolve\w*)$|^dgram\.")
+    r"|^navigator\.sendBeacon$|^(jQuery|\$)\.(ajax|post|get|getJSON)$|^Image\.src$|^dns\.(promises\.)?(lookup|resolve\w*)$|^dgram\.")
 LOCAL_NET = re.compile(r"^(requests|httpx)\.(exceptions|codes|structures|utils|compat|adapters|status_codes|cookies)|^request\.(headers|body|query|params|url|method)"
                        r"|^http\.client\.(responses|HTTPException)|^urllib\.request\.(proxy_bypass|getproxies|pathname2url|url2pathname|parse_\w+)|^aiohttp\.(web|hdrs|typedefs|abc)|^axios\.(Axios|isAxios|isCancel|interceptors|defaults)")
 EXEC_CALLS = re.compile(r"^(exec|eval|Function|execfile|execScript|vm\.(runIn\w+|Script|compileFunction)|runpy\.run_\w+|types\.(FunctionType|CodeType)"
@@ -109,17 +111,33 @@ def env_name_tags(name: str) -> frozenset[str]:
     return frozenset({KEY}) if ENV_KEY.search(name) else frozenset()
 
 
+@lru_cache(20_000)
 def secret_place(text: str) -> str:
-    if not 4 < len(text) < 400:
+    if not 3 < len(text) < 400:
         return ""
     return next((label for label, p in SECRET_PLACES if p.search(text)), "")
 
 
+@lru_cache(20_000)
 def autostart_place(text: str) -> str:
     if not 4 < len(text) < 600:
         return ""
     return next((label for label, p in AUTOSTART if p.search(text)), "")
 
 
-def path_tags(text: str) -> frozenset[str]:
-    return frozenset({SECRET}) if text and secret_place(text) else frozenset()
+DATA_FILE = re.compile(r"\.(json|ya?ml|toml|xml|csv|txt|dat|data|bin|db|pkl|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|wav|mp3|md|lock|map|cache)$", re.I)
+
+
+def path_tags(text: str, near: frozenset[str] = frozenset()) -> frozenset[str]:
+    """What reading this path gives. "near" are the tags of the path itself."""
+    if text and secret_place(text):
+        return frozenset({SECRET})
+    # package.json is ordinary to read: tools take their version number from it.
+    ours = text and DATA_FILE.search(text) and not text.endswith("package.json")
+    return frozenset({DATA if HERE in near else LOOSE}) if ours else frozenset()
+
+
+# Words that mean a module only after it was imported. A variable that happens to be called "request" is not the network.
+MODULES = {"request", "got", "needle", "ky", "ws", "bent", "phin", "superagent", "http", "https", "net", "tls", "dgram", "dns", "http2", "undici",
+           "axios", "requests", "socket", "httpx", "vm", "execa", "os", "fs", "path", "child_process", "zlib"}
+SENSITIVE = re.compile(r"^(os|child_process|subprocess|socket|ctypes|https?|net)$")

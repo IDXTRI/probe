@@ -6,14 +6,14 @@ import pytest
 from images import router
 from samples import HOST, ORDINARY, PLANTED, npm
 
-from kashf import fetch
-from kashf.cli import main
-from kashf.report.html import page
-from kashf.report.text import as_json, terminal
-from kashf.scan import scan_bytes
-from kashf.words import GAPS, PARTS, RULES, UI, WHEN
+from probe import fetch
+from probe.cli import main
+from probe.report.html import page
+from probe.report.text import as_json, terminal
+from probe.scan import scan_bytes
+from probe.words import GAPS, PARTS, RULES, UI, WHEN
 
-SRC = Path(__file__).parents[1] / "src" / "kashf"
+SRC = Path(__file__).parents[1] / "src" / "probe"
 
 
 def test_never_called_safe() -> None:

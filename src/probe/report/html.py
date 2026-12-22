@@ -25,7 +25,7 @@ SEARCHED = '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-wi
 
 @lru_cache(None)
 def _asset(name: str) -> bytes:
-    return (resources.files("kashf.report") / name).read_bytes()
+    return (resources.files("probe.report") / name).read_bytes()
 
 
 @lru_cache(None)
@@ -185,7 +185,7 @@ def page(reports: list[Report], lang: str = "en") -> str:
     csp = f"default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'sha256-{digest}'; base-uri 'none'; form-action 'none'"
     return (f'<!doctype html>\n<html lang="{lang}" dir="{"rtl" if lang == "ar" else "ltr"}" data-theme="light"><head><meta charset="utf-8">'
             f'<meta http-equiv="Content-Security-Policy" content="{csp}"><meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'<title>{e(reports[worst].name)} - Kashf</title><style>{_style()}</style></head><body><div class="wrap">'
-            f'<header class="bar"><div class="logo">{LOGO}<span class="en" lang="en">Kashf</span><span class="ar" lang="ar">كشف</span></div>'
+            f'<title>{e(reports[worst].name)} - PROBE</title><style>{_style()}</style></head><body><div class="wrap">'
+            f'<header class="bar"><div class="logo">{LOGO}<span lang="en">PROBE</span></div>'
             f'<button class="pill" id="theme" aria-label="{plain(UI["theme"])}">{SUN}</button><button class="pill" id="lang" lang="ar">العربية</button></header>{tabs}'
             f'<main>{"".join(_article(r, i, i != worst) for i, r in enumerate(reports))}</main></div><script>{script}</script></body></html>')

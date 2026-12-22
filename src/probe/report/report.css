@@ -1,4 +1,4 @@
-/* Kashf report: a warm desk, a cardboard box, and a lamp that passes over it once.
+/* PROBE report: a warm desk, a cardboard box, and a lamp that passes over it once.
    Status colours (brick, honey, sage) are used for status only. Logical properties everywhere, so Arabic needs no extra layout. */
 :root{
   --bg:#F3EADB;--bg-2:#EADCC5;--surface:#FFFAF2;--surface-2:#FAF1E3;--ink:#33271D;--muted:#6E5D4D;--line:#E5D6BF;--line-2:#D5C09F;

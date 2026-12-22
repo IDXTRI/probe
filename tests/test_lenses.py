@@ -5,11 +5,11 @@ from images import PLANTED as HOLES
 from images import ROOT, cpio, router
 from samples import HOST, ORDINARY, PLANTED, npm, wheel
 
-from kashf import crypt
-from kashf.code import rules
-from kashf.lenses import parts
-from kashf.lenses.names import near
-from kashf.scan import scan_bytes, scan_folder
+from probe import crypt
+from probe.code import rules
+from probe.lenses import parts
+from probe.lenses.names import near
+from probe.scan import scan_bytes, scan_folder
 
 DATA = Path(__file__).parent / "data"
 

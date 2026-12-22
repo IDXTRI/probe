@@ -11,15 +11,16 @@ from collections.abc import Callable, Iterable
 from ..code import js, py, rules, shell, tables
 from ..code.events import Source
 from ..model import Entry, Fact, Finding, Gap, Report
-from ..unpack import MB, Budget, Tree, nested
+from ..unpack import MB, Budget, TooBig, Tree, nested
 from .names import near
 
 JS = (".js", ".cjs", ".mjs", ".jsx")
 SCRIPT = (".sh", ".bash", ".ps1", ".bat", ".cmd")
 PROGRAMS = ((b"\x7fELF", "Linux"), (b"MZ", "Windows"), (b"\xcf\xfa\xed\xfe", "macOS"), (b"\xca\xfe\xba\xbe", "macOS"))
-TESTS = re.compile(r"(^|/)(tests?|testing|__tests__|spec|examples?|docs?|benchmarks?|fixtures?|samples?|demo)(/|$)|(^|/)(conftest|test_\w+|\w+_test)\.py$"
+TESTS = re.compile(r"(^|/)(tests?|testing|__tests__|spec|examples?|docs?(_\w+)?|benchmarks?|fixtures?|samples?|demo)(/|$)|(^|/)(conftest|test_\w+|\w+_test)\.py$"
                    r"|\.(test|spec)\.\w+$", re.I)
 MAX_PARSE = 6 * MB
+WORK = 3_500_000  # pieces of code to follow in one package, about 20 seconds. Code that runs by itself is read first.
 # A file without any of these words cannot trigger a rule that needs parsing.
 WORTH = re.compile(rb"exec|eval|Function|constructor|child_process|subprocess|spawn|popen|system|fetch|request|http|socket|net\b|environ|process\.env"
                    rb"|\.ssh|\.aws|\.npmrc|\.pypirc|Cookies|Login Data|wallet|b64|base64|fromCharCode|fromhex|marshal|zlib|chr\(|clipboard|pynput"
@@ -38,6 +39,8 @@ class Package:
         self.sources: dict[str, Source] = {}
         self.when: dict[str, dict[str, str]] = {}  # file -> {scope: when}, for code that runs by itself
         self.loaded: set[str] | None = None
+        self.left = WORK
+        self.commands: set[str] = set()  # files that run only when the user types their command
         own = re.sub(r"[-_.]+", "_", report.about.get("name", "").rsplit("/", 1)[-1].lower())
         self.own = f"{own}/" if own else "\0"
 
@@ -68,12 +71,15 @@ class Package:
         """Parse on demand and remember."""
         if path not in self.sources:
             data = self.files[path].data
-            if len(data) > MAX_PARSE:
+            if len(data) > MAX_PARSE or self.left <= 0:
                 self.r.gaps.append(Gap("too-long", path))
                 return None
-            s = py.read(self.text(path)) if path.endswith((".py", ".pyw")) else js.read(self.text(path))
+            s = py.read(self.text(path)) if path.endswith((".py", ".pyw")) else js.read(self.text(path), min(js.MAX_STEPS, self.left))
+            self.left -= s.steps
             if not s.parsed and not self.aside(path):
                 self.r.gaps.append(Gap("not-parsed", path))
+            if not s.complete:
+                self.r.gaps.append(Gap("too-long", path))
             self.sources[path] = s
         return self.sources[path]
 
@@ -193,6 +199,11 @@ class Package:
         text = self.text(path)
         marks = self.when.get(path, {})
         aside = self.aside(path) and not marks
+        if self.r.lens == "pypi" and path.endswith(JS) and not marks:
+            # Python does not run this. It is for a web page, so only the checks on plain text apply.
+            for f in [] if aside else rules.judge_text(text, path, "called"):
+                self.r.add(f)
+            return
         found = rules.judge_text(text, path, marks.get("", "import"))
         facts: list[Fact] = []
         if path in self.sources or WORTH.search(data):
@@ -200,7 +211,7 @@ class Package:
                 loaded = s.auto_scopes()
 
                 def when(scope: str) -> str:
-                    return marks.get(scope) or ("import" if scope in loaded else "called")
+                    return marks.get(scope) or ("import" if scope in loaded and path not in self.commands else "called")
 
                 v = rules.judge(s, path, when, text.splitlines())
                 found += v.findings
@@ -212,6 +223,7 @@ class Package:
             self.r.add(f)
 
     def everything(self) -> None:
+        code: list[str] = []
         for path, entry in self.files.items():
             data = entry.data
             if rules.EICAR.encode() in data[:4096]:
@@ -221,11 +233,14 @@ class Package:
                     self.r.facts.append(Fact("contains", system, path))
                     self.r.gaps.append(Gap("program", path))
             if path.endswith((".py", ".pyw", *JS)):
-                self.code(path)
+                code.append(path)
             elif path.endswith(SCRIPT) and path not in self.when and not self.aside(path):
                 self.script(path, "called")
             elif path.endswith((".pyc", ".node", ".wasm")) and not data.startswith((b"\x7fELF", b"MZ", b"\xcf\xfa")):
                 self.r.gaps.append(Gap("program", path))
+        # What runs by itself first, then small files: if the work limit is reached, it is on huge bundles.
+        for path in sorted(code, key=lambda p: (p not in self.when, self.aside(p), len(self.files[p].data))):
+            self.code(path)
 
 
 def rank(when: str) -> int:
@@ -273,6 +288,11 @@ def npm(report: Report, tree: Tree) -> None:
             if isinstance(spec, str) and re.match(r"(git\+|git:|https?:|github:|ssh:)|^[\w.-]+/[\w.-]+(#|$)", spec):
                 line = next((i for i, s in enumerate(raw, 1) if f'"{dep}"' in s), 1)
                 report.add(Finding("outside-registry", "look", "package.json", line, rules.show(f"{dep}: {spec}"), "install", {"what": dep}))
+    bins = manifest.get("bin")
+    named = [bins] if isinstance(bins, str) else list(bins.values()) if isinstance(bins, dict) else []
+    p.commands = {posixpath.normpath(b) for b in named if isinstance(b, str)}
+    main = manifest.get("main")
+    p.commands.discard(p.resolve("x.js", "./" + main if isinstance(main, str) else "./index"))
     typo(report, "npm", runs)
     p.everything()
 
@@ -340,11 +360,14 @@ def startup(p: Package, path: str) -> None:
         if hashlib.sha256(shape.encode()).hexdigest()[:16] in ORDINARY_PTH:
             p.r.facts.append(Fact("runs", f"{path} (written by setuptools)", path, n, "startup"))
             continue
+        for f in rules.judge_text(row, path, "startup"):
+            f.line = n
+            p.r.add(f)
         s = py.read(row)
         p.r.facts.append(Fact("runs", f"{path}: {rules.show(row, 120)}", path, n, "startup"))
         before = len(p.r.findings)
         p.verdicts(s, path, lambda _: "startup", [row], n)
-        odd = len(row) > 300 or re.search(r"exec|eval|b64|subprocess|os\.system|urlopen|socket|compile\(", row)
+        odd = not s.parsed or re.search(r"b64|hex|subprocess|os\.system|urlopen|socket|compile\(|zlib|marshal", row)
         if len(p.r.findings) == before:
             p.r.add(Finding("startup-file", "stop" if odd else "look", path, n, rules.show(row), "startup", {"what": path}))
         for module, _, _ in s.imports:
@@ -373,7 +396,14 @@ def inspect(report: Report, tree: Tree, kind: str, budget: Budget) -> None:
     for name, why in tree.escapes:
         report.add(Finding("escapes", "stop", rules.show(name, 200), 0, rules.show(name), "install", {"what": why}))
     report.gaps += tree.gaps
-    for path, inner in nested(tree, budget):
+    own = Budget(total=256 * MB, entries=20_000)  # a large test archive must not end the whole check
+    inside: list[tuple[str, Tree]] = []
+    try:
+        for found in nested(tree, own):
+            inside.append(found)  # one by one, so that what was opened before the limit is kept
+    except TooBig as e:
+        report.gaps.append(Gap("budget", "archives inside the package", str(e)))
+    for path, inner in inside:
         report.facts.append(Fact("contains", "archive", path))
         for name, why in inner.escapes:
             # The installer does not open archives inside the package, so this only matters if something else does.

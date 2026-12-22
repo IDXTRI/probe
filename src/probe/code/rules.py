@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from ..model import Fact, Finding
 from . import shell, tables
-from .events import CLIP, DECODED, ENV, HOST, NET, SECRET, Call, Source, Value
+from .events import CLIP, DATA, DECODED, ENV, HOST, LOOSE, MIXED, NET, SECRET, TYPED, Call, Source, Value
 
 AUTO = ("install", "startup", "import")
 QUIET = ("install", "startup")  # runs although nobody used the package
@@ -69,7 +69,13 @@ def command_text(call: Call) -> str:
     return " ".join(pieces).strip()
 
 
-def judge(src: Source, path: str, when: Callable[[str], str], source_lines: list[str]) -> Verdicts:
+PAGE = re.compile(r"^(submit|keydown|keyup|keypress|input|change|beforeunload)$")
+ADDRESS_SHAPE = re.compile(r"\(?\^?.{0,40}(bc1|0x|\[13\]).{0,40}\[[a-zA-Z0-9-]{3,}\]\{\d\d")
+READS_CLIPBOARD = re.compile(r"Get-Clipboard|\bpbpaste\b|\bxclip\b[^\n]*-o|\bxsel\b", re.I)
+PHONES = re.compile(r"\b(curl|wget|nslookup|dig|ping|Invoke-WebRequest|iwr)\b", re.I)
+
+
+def judge(src: Source, path: str, when: Callable[[str], str], source_lines: list[str], depth: int = 0) -> Verdicts:
     out = Verdicts()
 
     def snippet(line: int) -> str:
@@ -92,6 +98,16 @@ def judge(src: Source, path: str, when: Callable[[str], str], source_lines: list
         method = c.name.rpartition(".")[2]
         if tables.EXEC_CALLS.match(c.name) and (c.args or c.kwargs):
             _run_code(c, add)
+            arg = c.args[0] if c.args else Value()
+            if depth < 2 and arg.text and len(arg.text) > 12 and path.endswith((".py", ".pyw", ".pth")):  # code inside code
+                from . import py
+                inner = py.read(arg.text)
+                inner_auto = inner.auto_scopes(("", "__main__"))
+                for f in judge(inner, path, lambda s, c=c, a=inner_auto: when(c.scope) if s in a else "called", [], depth + 1).findings:  # type: ignore[misc]
+                    f.line, f.snippet = c.line, show(source_lines[c.line - 1]) if 0 < c.line <= len(source_lines) else ""
+                    out.findings.append(f)
+        if c.pieced and (tables.EXEC_CALLS.match(c.name) or tables.PROCESS_CALLS.match(c.name)):
+            add("disguised-call", QUIET, ("import", "called"), c.line, c.scope, what=c.name)
         if tables.PROCESS_CALLS.match(c.name) and c.name not in tables.NOT_PROCESS:
             process.append(c)
             _process(c, add, fact)
@@ -133,7 +149,7 @@ def judge(src: Source, path: str, when: Callable[[str], str], source_lines: list
             add("drop-host", AUTO, ("called",), t.line, t.scope, host=m[0])
         elif (m := tables.PASTE_HOSTS.search(t.value[:20_000])) and net and when(t.scope) in QUIET:
             add("drop-host", QUIET, (), t.line, t.scope, host=m[0])
-        if t.hidden and len(t.value) > 12 and (CODE_WORDS.search(t.value) or tables.URL.search(t.value)) and when(t.scope) in AUTO:
+        if t.hidden and len(t.value) > 12 and t.value[:2000].isprintable() and (CODE_WORDS.search(t.value) or tables.URL.search(t.value)) and when(t.scope) in AUTO:
             if not any(f.rule == "hidden-code" and (f.line == t.line or f.values.get("hidden") == show(t.value, 600)) for f in out.findings):
                 add("hidden-text", (), AUTO, t.line, t.scope, hidden=t.value)
 
@@ -149,7 +165,8 @@ def judge(src: Source, path: str, when: Callable[[str], str], source_lines: list
                 add("secret-near-net", (), ("called",), line, scope, what=label)
     if starts and (writes or process):
         for label, line, scope in starts:
-            if when(scope) in AUTO or any(c.scope == scope for c in writes):
+            # A list of file names at the top of a module is not the same as writing to them there.
+            if any(c.scope == scope for c in writes):
                 add("autostart", AUTO, (), line, scope, what=label)
 
     # A downloaded thing that is then started
@@ -158,6 +175,20 @@ def judge(src: Source, path: str, when: Callable[[str], str], source_lines: list
     if quiet_net and quiet_proc and writes and not any(f.rule in ("downloads-runs",) for f in out.findings):
         add("downloads-program", (), QUIET, quiet_net[0].line, quiet_net[0].scope)
 
+    for line, scope, address in src.splits:
+        add("split-address", QUIET, ("import", "called"), line, scope, host=address)
+    first = next((c for c in net if when(c.scope) in QUIET), None) \
+        or next((c for c in process if when(c.scope) in QUIET and PHONES.search(command_text(c))), None)
+    if first and all(f.level == "note" or f.when not in QUIET for f in out.findings):
+        add("calls-home", (), QUIET, first.line, first.scope)
+    _typed(src, net, add)
+    if any(CLIP in tables.source_tags(c.name) or READS_CLIPBOARD.search(command_text(c)) for c in src.calls):
+        for n, row in enumerate(source_lines, 1):
+            if len(row) < 2000 and ADDRESS_SHAPE.search(row):
+                add("wallet-watch", AUTO, ("called",), n, "")
+                out.findings[-1].level = "look"
+                break
+
     _reverse_shell(src, net, process, add)
     return out
 
@@ -165,10 +196,16 @@ def judge(src: Source, path: str, when: Callable[[str], str], source_lines: list
 def _run_code(c: Call, add: Callable[..., None]) -> None:
     every = c.all()
     arg = c.args[-1] if c.name in ("Function",) else (c.args[0] if c.args else Value())
-    if DECODED in every.tags and (arg.hidden or arg.text is None) or arg.hidden:
+    if DECODED in every.tags and (arg.hidden or arg.text is None) or arg.hidden and len(arg.text or "") > 3:
         add("hidden-code", AUTO, ("called",), c.line, c.scope, hidden=arg.text or "")
     elif NET in every.tags:
         add("downloads-runs", AUTO, ("called",), c.line, c.scope)
+    elif DATA in arg.tags:
+        add("runs-data", QUIET, ("import", "called"), c.line, c.scope)
+    elif LOOSE in arg.tags:
+        add("runs-data", QUIET, (), c.line, c.scope)
+    elif MIXED in every.tags and arg.text is None:
+        add("hidden-code", QUIET, (), c.line, c.scope, hidden="")
 
 
 def _process(c: Call, add: Callable[..., None], fact: Callable[..., None]) -> None:
@@ -188,6 +225,10 @@ def _process(c: Call, add: Callable[..., None], fact: Callable[..., None]) -> No
         add("hidden-command", QUIET, ("import",), c.line, c.scope, hidden="")
     if NET in first.tags:
         add("downloads-runs", AUTO, ("called",), c.line, c.scope)
+    elif DATA in first.tags and first.text is None:
+        add("runs-data", QUIET, ("import", "called"), c.line, c.scope)
+    elif LOOSE in first.tags and first.text is None:
+        add("runs-data", (), QUIET, c.line, c.scope)
 
 
 def _network(c: Call, add: Callable[..., None]) -> None:
@@ -200,8 +241,23 @@ def _network(c: Call, add: Callable[..., None]) -> None:
         add("env-theft", AUTO, ("called",), c.line, c.scope)
     elif tables.KEY in tags:
         add("key-sent", (), QUIET, c.line, c.scope)
+    target = next((a.text for a in c.args if a.text), "") or ""
+    if public_ip(f"http://{target}/") and re.fullmatch(r"[\d.]+", target):
+        add("raw-address", QUIET, ("import", "called"), c.line, c.scope, host=target)
     if HOST in tags and ENV not in tags:
         add("fingerprint", (), QUIET, c.line, c.scope)
+
+
+def _typed(src: Source, net: list[Call], add: Callable[..., None]) -> None:
+    """A page script that listens to a form or the keyboard and passes what was typed to an address written into the code."""
+    listens = [c for c in src.calls if c.name.rpartition(".")[2] in ("addEventListener", "on") and PAGE.match(c.text(0))]
+    if not listens:
+        return
+    fixed = [t for t in src.texts if tables.URL.match(t.value)]
+    for c in net:
+        if TYPED in c.all().tags and any(t.scope == c.scope for t in fixed):
+            add("form-copy", (), ("install", "startup", "import", "called"), c.line, c.scope)
+            return
 
 
 def _reverse_shell(src: Source, net: list[Call], process: list[Call], add: Callable[..., None]) -> None:
@@ -235,14 +291,14 @@ def hidden_characters(text: str) -> tuple[str, int, int] | None:
     if text.isascii():
         return None
     run = re.search("[\ufe00-\ufe0f\U000e0100-\U000e01ef\U000e0000-\U000e007f\u200b\u200c\u2060\u3164]{8,}|(?:[\ue000-\uf8ff]){40,}", text)
-    if run:
+    if run and len(run[0]) >= 16 and len(set(run[0])) > 1:  # one character repeated carries nothing
         return "invisible", text.count("\n", 0, run.start()) + 1, len(run[0])
-    m = re.search("[\u202a\u202b\u202d\u202e\u2066\u2067\u2068]", text)
+    m = re.search("[\u202a\u202b\u202d\u202e\u2066\u2067\u2068](?!-[^\\s\\w])", text)  # not the start of a character range
     if m:
         line_start = text.rfind("\n", 0, m.start()) + 1
         line = text[line_start:text.find("\n", m.start()) if "\n" in text[m.start():] else len(text)]
         # Real right-to-left text next to the mark is ordinary writing, not a trick.
-        if not re.search("[\u0590-\u08ff]", line):
+        if len(line) < 2000 and not re.search("[\u0590-\u08ff]", line):
             return "reorder", text.count("\n", 0, m.start()) + 1, 1
     return None
 

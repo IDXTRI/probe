@@ -7,10 +7,10 @@ from pathlib import Path
 import pytest
 from images import ROOT, cpio, raw
 
-from kashf import unpack
-from kashf.model import Entry
-from kashf.squashfs import read_squashfs
-from kashf.unpack import Budget, TooBig, Tree
+from probe import unpack
+from probe.model import Entry
+from probe.squashfs import read_squashfs
+from probe.unpack import Budget, TooBig, Tree
 
 DATA = Path(__file__).parent / "data"
 
@@ -91,7 +91,7 @@ def test_damaged_input_never_crashes() -> None:
     """Flip and cut bytes in every format. The answer may be poor, but there must be one."""
     from samples import PLANTED, wheel
 
-    from kashf.scan import scan_bytes
+    from probe.scan import scan_bytes
     seeds = [(DATA / "router-gzip.sqsh").read_bytes(), cpio(ROOT), PLANTED["npm-env"][0], wheel({"a.py": "x = 1"})]
     for seed in seeds:
         for i in range(0, 60):

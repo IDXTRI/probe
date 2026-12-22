@@ -13,12 +13,12 @@
   };
   const setTheme = (t) => { root.dataset.theme = t; };
   setLang(root.lang);
-  setTheme(load("kashf-theme") || "light");
+  setTheme(load("probe-theme") || "light");
   $("lang").addEventListener("click", () => setLang(root.lang === "ar" ? "en" : "ar"));
   $("theme").addEventListener("click", () => {
     const t = root.dataset.theme === "dark" ? "light" : "dark";
     setTheme(t);
-    save("kashf-theme", t);
+    save("probe-theme", t);
   });
 
   const tabs = [...document.querySelectorAll("[role=tab]")];

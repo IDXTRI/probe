@@ -1,4 +1,4 @@
-"""kashf npm NAME, kashf pypi NAME, kashf file PATH"""
+"""probe npm NAME, probe pypi NAME, probe file PATH"""
 from __future__ import annotations
 
 import argparse
@@ -16,7 +16,7 @@ from .scan import scan_bytes, scan_folder, scan_registry
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser("kashf", description="Look inside a package or a router's firmware before you trust it. Reads, never runs.")
+    ap = argparse.ArgumentParser("probe", description="Look inside a package or a router's firmware before you trust it. Reads, never runs.")
     ap.add_argument("--version", action="version", version=__version__)
     sub = ap.add_subparsers(dest="what", required=True)
     for name, text in (("npm", "a package from npm, such as chalk or chalk@5.3.0"), ("pypi", "a package from PyPI, such as requests or requests==2.32.0"),
@@ -36,11 +36,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         reports = scan(a.what, a.target)
     except (FetchError, OSError) as e:
-        print(f"kashf: {e}", file=sys.stderr)
+        print(f"probe: {e}", file=sys.stderr)
         return 2
     kind = a.out.suffix[1:].lower() if a.out and a.out.suffix.lower() in (".html", ".json") else a.format
     if a.open and not a.out:
-        a.out, kind = Path("kashf-report.html"), "html"
+        a.out, kind = Path("probe-report.html"), "html"
     if kind == "html":
         body = page(reports, a.lang)
     elif kind == "json":

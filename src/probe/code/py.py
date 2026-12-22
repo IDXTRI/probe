@@ -5,7 +5,7 @@ import ast
 import warnings
 
 from . import tables
-from .events import DECODED, UNKNOWN, Call, Source, Text, Value, concat, decode, merge, widen
+from .events import DATA, DECODED, HERE, LOOSE, MIXED, UNKNOWN, Call, Source, Text, Value, concat, decode, merge, split_address, widen
 
 DECODERS = {
     "base64.b64decode": "base64", "base64.urlsafe_b64decode": "base64", "base64.standard_b64decode": "base64",
@@ -14,7 +14,7 @@ DECODERS = {
     "binascii.a2b_base64": "base64", "zlib.decompress": "zlib", "gzip.decompress": "zlib", "lzma.decompress": "?",
     "bz2.decompress": "?", "marshal.loads": "?", "urllib.parse.unquote": "url",
 }
-PASS = {"str", "bytes", "bytearray", "compile", "decode", "encode", "strip", "read", "text", "content", "json", "getvalue",
+PASS = {"str", "bytes", "bytearray", "compile", "decode", "encode", "strip", "read", "load", "loads", "text", "content", "json", "getvalue",
         "splitlines", "rstrip", "lstrip", "tobytes", "format"}
 
 
@@ -28,6 +28,7 @@ class Reader(ast.NodeVisitor):
         self.names: dict[str, str] = {}  # local name -> dotted name
         self.classes: dict[str, list[str]] = {}
         self.depth = 0
+        self.steps = 0
 
     # -- names and values --
 
@@ -54,15 +55,18 @@ class Reader(ast.NodeVisitor):
         """What we can tell about an expression. Also records the calls inside it, once."""
         if node is None:
             return UNKNOWN
-        cached: Value | None = getattr(node, "_kashf", None)
+        cached: Value | None = getattr(node, "_probe", None)
         if cached is not None:
             return cached
         self.depth += 1
+        self.steps += 1
+        if self.depth >= 180:
+            self.out.complete = False
         try:
             v = self._value(node) if self.depth < 180 else UNKNOWN
         finally:
             self.depth -= 1
-        node._kashf = v  # type: ignore[attr-defined]
+        node._probe = v  # type: ignore[attr-defined]
         return v
 
     def _value(self, node: ast.expr) -> Value:
@@ -76,6 +80,8 @@ class Reader(ast.NodeVisitor):
                 return Value(text)
             return Value(str(node.value)) if isinstance(node.value, int) else UNKNOWN
         if isinstance(node, ast.Name):
+            if node.id in ("__file__", "__path__", "__package__"):
+                return Value(tags=frozenset({HERE}))
             return self.look(node.id)
         if isinstance(node, ast.Attribute):
             base = self.value(node.value)
@@ -91,11 +97,13 @@ class Reader(ast.NodeVisitor):
                 if isinstance(node.op, ast.Div):  # pathlib: folder / "file"
                     a = Value(a.text + "/", a.tags) if a.text is not None else a
                 both = concat(a, b)
+                if split_address(a, b):
+                    self.out.splits.append((node.lineno, self.here, both.text or ""))
                 if both.text is not None and both.text not in (a.text, b.text):
                     self.out.texts.append(Text(both.text, node.lineno, self.here, both.hidden))
                 return both
             if isinstance(node.op, ast.BitXor):
-                return merge(a, b).tagged(DECODED)
+                return merge(a, b).tagged(MIXED)
             return merge(a, b)
         if isinstance(node, ast.JoinedStr):
             out = Value("")
@@ -161,14 +169,18 @@ class Reader(ast.NodeVisitor):
 
         if name in ("__import__", "importlib.import_module", "builtins.__import__") and args and args[0].text:
             self.out.imports.append((args[0].text, node.lineno, self.here))
-            return Value(name=args[0].text, hidden=args[0].hidden)
+            return Value(name=args[0].text, hidden=args[0].hidden or self.pieced(node.args[0]))
         if name in ("getattr", "builtins.getattr") and len(args) > 1 and args[1].text and args[0].name:
-            return Value(name=f"{args[0].name}.{args[1].text}", tags=args[0].tags)
+            return Value(name=f"{args[0].name}.{args[1].text}", tags=args[0].tags, hidden=args[0].hidden or args[1].hidden or self.pieced(node.args[1]))
         if name in ("globals", "vars", "locals") and not args:
             return Value(name=f"{name}()")
         name = name.removeprefix("builtins.").removeprefix("__builtins__.")
 
-        call = Call(name, args, kwargs, node.lineno, self.here, recv)
+        call = Call(name, args, kwargs, node.lineno, self.here, recv, self.value(fn).hidden)
+        # found.append(secret) makes "found" secret too
+        if method in ("append", "add", "update", "extend", "insert", "setdefault", "write") and isinstance(fn, ast.Attribute) \
+                and isinstance(fn.value, ast.Name) and everything.tags - recv.tags:
+            self.vars[-1][fn.value.id] = Value(None, everything.tags, recv.name)
         if any(a.tags for a in args):
             self.params[method] = widen(self.params.get(method, []), args)
         if method in self.returns:
@@ -187,7 +199,7 @@ class Reader(ast.NodeVisitor):
             return self._decoded(decode(kind, args[0]), node) if kind else Value(tags=everything.tags)
         if name == "chr" and args:
             t = args[0].text
-            return Value(chr(int(t)) if t and t.isdigit() and int(t) < 0x110000 else None, args[0].tags | {DECODED}, hidden=True)
+            return Value(chr(int(t)) if t and t.isdigit() and int(t) < 0x110000 else None, args[0].tags | {MIXED}, hidden=True)
         if method == "join" and args:
             if recv.text is not None and args[0].name == "[]" and args[0].text is not None:
                 text = recv.text.join(args[0].text.split("\0"))
@@ -199,8 +211,10 @@ class Reader(ast.NodeVisitor):
                 return Value(text, everything.tags)
         if name in ("os.path.expanduser", "pathlib.Path", "os.path.expandvars", "os.path.abspath") and args:
             return Value(args[0].text, everything.tags)
-        if method in ("joinpath",) and args and args[0].text:
-            self.out.texts.append(Text((recv.text or "{}") + "/" + args[0].text, node.lineno, self.here))
+        if method in ("joinpath", "with_name") and args and args[0].text:
+            whole = (recv.text or "{}") + "/" + args[0].text
+            self.out.texts.append(Text(whole, node.lineno, self.here))
+            return Value(whole, everything.tags)
         if name in ("os.getenv", "os.environ.get", "os.environ.pop") and args:
             return Value(tags=tables.env_name_tags(args[0].text or ""))
         if method == "replace" and recv.text is not None and len(args) == 2 and None not in (args[0].text, args[1].text):
@@ -209,10 +223,21 @@ class Reader(ast.NodeVisitor):
             src = recv if recv.text is not None or not args else args[0]
             return Value(src.text, everything.tags | tables.source_tags(name), hidden=src.hidden)
         if method == "open" and args:
-            return Value(None, everything.tags | tables.path_tags(args[0].text or recv.text or ""), "file")
+            return Value(None, everything.tags | tables.path_tags(args[0].text or recv.text or "", everything.tags), "file")
+        if name in ("glob.glob", "glob.iglob") and args:
+            return Value(None, everything.tags | (tables.path_tags(args[0].text or "") - {LOOSE}))
+        if name in ("pkgutil.get_data", "pkg_resources.resource_string", "pkg_resources.resource_filename") and len(args) > 1:
+            return Value(None, everything.tags | {DATA})
+        if method in ("read_bytes", "read_text", "read_binary"):
+            return Value(None, everything.tags | tables.path_tags(recv.text or (args[-1].text if args else "") or "", everything.tags))
         # An object keeps the name of what made it: requests.Session().post is still requests.
         made = name if name and not name.startswith("?") else ""
         return Value(None, everything.tags | tables.source_tags(name), made)
+
+    @staticmethod
+    def pieced(node: ast.expr) -> bool:
+        """Is this name anything other than one plain string?"""
+        return not isinstance(node, ast.Constant)
 
     def _decoded(self, v: Value, node: ast.expr) -> Value:
         if v.text and len(v.text) > 3:
@@ -285,9 +310,12 @@ class Reader(ast.NodeVisitor):
         self.vars[-1][node.name] = Value(name=node.name)
         self.scope.append(node.name)
         self.vars.append({a.arg: UNKNOWN for a in [*node.args.args, *node.args.kwonlyargs]})
+        for a, default in zip(reversed(node.args.args), reversed(node.args.defaults), strict=False):
+            self.vars[-1][a.arg] = self.value(default)
         names = [a.arg for a in node.args.args if a.arg not in ("self", "cls")]
         for arg, tags in zip(names, self.params.get(node.name, []), strict=False):
-            self.vars[-1][arg] = Value(tags=tags)
+            old = self.vars[-1].get(arg, UNKNOWN)
+            self.vars[-1][arg] = Value(old.text, old.tags | tags, old.name)
         for s in node.body:
             self.visit(s)
         self.vars.pop()
@@ -350,4 +378,5 @@ def read(text: str) -> Source:
                 reader.visit(ast.parse(text))
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         reader.out.parsed = False
+    reader.out.steps = reader.steps * 2
     return reader.out

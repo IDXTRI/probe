@@ -1,4 +1,6 @@
-"""Planted problems found and missed. Usage: python scripts/score.py [-v]
+"""Planted problems found and missed. Usage: python scripts/score.py [-v] [--second]
+
+--second checks the later set in tests/blind_samples_2.py, which has only harmless packages and clean images.
 
 The samples in tests/blind_samples.py were written by a separate AI agent that was told not to look at the detector.
 A package counts as found when the result is "stop" or "look". A firmware problem counts when a finding points at its file.
@@ -8,15 +10,19 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
 ROOT = Path(__file__).parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 import blind_samples as blind  # noqa: E402
+import blind_samples_2 as second  # noqa: E402
 
-from kashf.model import Entry, Report  # noqa: E402
-from kashf.scan import scan_tree  # noqa: E402
-from kashf.unpack import Tree  # noqa: E402
+from probe.model import Entry, Report  # noqa: E402
+from probe.scan import scan_tree  # noqa: E402
+from probe.unpack import Tree  # noqa: E402
 
 verbose = "-v" in sys.argv
+if "--second" in sys.argv:
+    blind = second
 
 
 def tree(files: dict[str, str | bytes], links: dict[str, str] | None = None) -> Tree:

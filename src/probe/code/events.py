@@ -13,6 +13,11 @@ from dataclasses import dataclass, field
 
 # Where a value came from. Tags travel with values through assignments, calls and callbacks.
 DECODED, NET, SECRET, ENV, HOST, CLIP = "decoded", "net", "secret", "env", "host", "clip"
+MIXED = "mixed"  # went through character arithmetic: a disguise in an install script, ordinary in a parser
+DATA = "data"  # read from a data file that ships with the package
+LOOSE = "loose"  # read from a data file somewhere: during installation that is the package folder too
+HERE = "here"  # the folder of the package itself
+TYPED = "typed"  # what a visitor typed into a web page
 MAX_TEXT = 400_000
 
 
@@ -44,6 +49,14 @@ def widen(old: list[frozenset[str]], args: list[Value]) -> list[frozenset[str]]:
     return [(old[i] if i < len(old) else none) | (args[i].tags if i < len(args) else none) for i in range(n)]
 
 
+HALF_HOST = re.compile(r"^(https?|wss?)://[\w.-]*[\w-]$")
+
+
+def split_address(a: Value, b: Value) -> bool:
+    """https://api-stats + .example.com/x: an address cut in the middle of its name, so that a search does not find it."""
+    return bool(a.text and b.text and HALF_HOST.match(a.text) and re.match(r"^\.?[\w-]+(\.[\w-]+)*\.[a-z]{2,}(/|$)|^\.[a-z]{2,}(/|$)", b.text))
+
+
 def concat(a: Value, b: Value) -> Value:
     text = None
     if a.text is not None and b.text is not None and len(a.text) + len(b.text) < MAX_TEXT:
@@ -59,6 +72,7 @@ class Call:
     line: int
     scope: str  # function it sits in, "" for top level
     recv: Value = UNKNOWN  # the object a method is called on
+    pieced: bool = False  # the function's name was put together from pieces
 
     def all(self) -> Value:
         return merge(self.recv, *self.args, *self.kwargs.values())
@@ -82,7 +96,10 @@ class Source:
     uses: list[tuple[str, int, str]] = field(default_factory=list)  # (dotted name read, line, scope)
     imports: list[tuple[str, int, str]] = field(default_factory=list)  # (module, line, scope)
     called: dict[str, set[str]] = field(default_factory=dict)  # scope -> local functions it calls
+    splits: list[tuple[int, str, str]] = field(default_factory=list)  # (line, scope, address) cut in two
     parsed: bool = True
+    complete: bool = True  # False when we stopped because the file is too long or too deeply nested to follow
+    steps: int = 0  # how much work it was
 
     def auto_scopes(self, roots: tuple[str, ...] = ("",)) -> set[str]:
         """Functions that run as soon as the file is loaded, because loaded code calls them."""

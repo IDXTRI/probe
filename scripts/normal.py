@@ -1,6 +1,7 @@
-"""False alarms on well-known packages. Usage: python scripts/normal.py tune|final [-v]
+"""False alarms on well-known packages. Usage: python scripts/normal.py tune|second|fresh [-v]
 
-"tune" is the list the rules were adjusted on. "final" was only scored, never used for adjusting.
+"tune" is the list the rules were adjusted on. "second" was scored once with the frozen detector, then used for adjusting too.
+"fresh" was chosen after all adjusting and scored once.
 Archives come straight from the registries and are kept in .cache/, with the exact versions in scripts/normal-versions.json.
 """
 from __future__ import annotations
@@ -11,9 +12,10 @@ import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
+sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
 sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
-from kashf import fetch  # noqa: E402
-from kashf.scan import scan_bytes  # noqa: E402
+from probe import fetch  # noqa: E402
+from probe.scan import scan_bytes  # noqa: E402
 
 ROOT = Path(__file__).parents[1]
 CACHE, PINS = ROOT / ".cache", ROOT / "scripts" / "normal-versions.json"
@@ -24,7 +26,7 @@ LISTS = {
         "pypi": "requests numpy flask django setuptools pip boto3 botocore click pyyaml cryptography pytest jinja2 paramiko fabric scrapy "
                 "selenium keyring virtualenv ipython black poetry httpx aiohttp psutil celery ansible-core pywin32 pyinstaller docker",
     },
-    "final": {
+    "second": {
         "npm": "vue svelte next vite rollup @babel/core postcss tailwindcss jest mocha cypress playwright-core sass node-sass sqlite3 "
                "better-sqlite3 canvas mongoose mongodb pg mysql2 redis ioredis nodemailer passport jsonwebtoken moment dayjs uuid rxjs "
                "zod pnpm lerna nx turbo semver glob rimraf fs-extra cross-spawn concurrently pm2 nodemon forever simple-git "
@@ -33,6 +35,14 @@ LISTS = {
                 "wheel build twine tox nox pre-commit mypy ruff pylint coverage sphinx mkdocs jupyterlab notebook nltk spacy gensim "
                 "redis pymongo psycopg2-binary mysqlclient kombu gunicorn gevent twisted tornado websockets discord.py google-auth "
                 "azure-identity awscli kubernetes openai huggingface-hub streamlit pexpect",
+    },
+    "fresh": {
+        "npm": "async bluebird underscore request body-parser cors morgan winston pino koa fastify hapi @nestjs/core graphql knex sequelize prisma "
+               "bootstrap d3 chart.js leaflet immer redux mobx classnames yargs inquirer ora rollup-plugin-terser terser swc @swc/core lightningcss "
+               "babel-loader ts-node tsx keytar serialport node-pty fsevents",
+        "pypi": "six certifi urllib3 idna attrs packaging python-dateutil pytz markupsafe werkzeug starlette alembic marshmallow lxml "
+                "beautifulsoup4 opencv-python-headless sympy networkx seaborn plotly dash bokeh jsonschema cffi pynacl pyjwt bcrypt invoke "
+                "watchdog pyperclip pyautogui pynput mitmproxy impacket scapy nuitka cython setuptools-scm conan",
     },
 }
 

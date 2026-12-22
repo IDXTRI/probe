@@ -7,12 +7,13 @@ import tree_sitter_javascript
 from tree_sitter import Language, Node, Parser
 
 from . import tables
-from .events import DECODED, UNKNOWN, Call, Source, Text, Value, concat, decode, merge, widen
+from .events import DECODED, HERE, MIXED, TYPED, UNKNOWN, Call, Source, Text, Value, concat, decode, merge, split_address, widen
 
 LANG = Language(tree_sitter_javascript.language())
 FUNCTIONS = {"function_declaration", "function_expression", "arrow_function", "method_definition", "generator_function",
              "generator_function_declaration", "function"}
 ESCAPE = re.compile(r"\\(u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|\r?\n|.)", re.S)
+MAX_STEPS = 700_000  # pieces of syntax to follow in one file, a few seconds of work
 SIMPLE = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
 
 
@@ -35,6 +36,9 @@ class Reader:
         self.vars: list[dict[str, Value]] = [{}]
         self.known: dict[int, Value] = {}
         self.depth = 0
+        self.steps = 0
+        self.limit = MAX_STEPS
+        self.deep = False
 
     @property
     def here(self) -> str:
@@ -44,7 +48,7 @@ class Reader:
         for layer in reversed(self.vars):
             if name in layer:
                 return layer[name]
-        return Value(name=name)
+        return Value(name=f"~{name}" if name in tables.MODULES else name)
 
     def put(self, name: str, v: Value, declare: bool) -> None:
         if not declare:
@@ -65,8 +69,13 @@ class Reader:
         if node.id in self.known:
             return self.known[node.id]
         self.depth += 1
+        self.steps += 1
+        if self.steps > self.limit:
+            self.out.complete = False
+        if self.depth >= 220:
+            self.deep = True
         try:
-            v = self._value(node) if self.depth < 220 else UNKNOWN
+            v = self._value(node) if self.depth < 220 and self.out.complete else UNKNOWN
         finally:
             self.depth -= 1
         self.known[node.id] = v
@@ -78,7 +87,10 @@ class Reader:
     def _value(self, node: Node) -> Value:
         kind = node.type
         if kind in ("identifier", "shorthand_property_identifier"):
-            return self.look(self.src(node))
+            name = self.src(node)
+            return Value(tags=frozenset({HERE})) if name in ("__dirname", "__filename") else self.look(name)
+        if kind == "meta_property":
+            return Value(tags=frozenset({HERE}))
         if kind == "string":
             raw = self.src(node)[1:-1]
             s = unescape(raw)
@@ -110,7 +122,9 @@ class Reader:
         if kind == "subscript_expression":
             base, key = self.value(node.child_by_field_name("object")), self.value(node.child_by_field_name("index"))
             if key.text and base.name and base.name != "[]" and not key.text.isdigit():
-                return self._member(base, key.text, node)
+                index = node.child_by_field_name("index")
+                v = self._member(base, key.text, node)
+                return v if index is not None and index.type == "string" and not key.hidden else Value(v.text, v.tags, v.name, True)
             if base.name == "[]" and base.text is not None and key.text and key.text.isdigit():
                 items = base.text.split("\0")
                 return Value(items[int(key.text)] if int(key.text) < len(items) else None, base.tags)
@@ -120,11 +134,13 @@ class Reader:
             op = self.src(node.child_by_field_name("operator") or node)
             if op == "+":
                 both = concat(a, b)
+                if split_address(a, b):
+                    self.out.splits.append((node.start_point[0] + 1, self.here, both.text or ""))
                 if both.text is not None and both.text not in (a.text, b.text) and len(both.text) > 3:
                     self.text(both.text, node, both.hidden)
                 return both
             if op == "^":
-                return merge(a, b).tagged(DECODED)
+                return merge(a, b).tagged(MIXED)
             if op in ("||", "??", "&&"):
                 return a if a.text or a.name else Value(b.text, a.tags | b.tags, b.name)
             return merge(a, b)
@@ -178,10 +194,12 @@ class Reader:
             return Value(tags=tables.env_name_tags(prop))
         if base.name in ("global", "globalThis", "window", "self", "module"):
             return Value(name=prop)
+        if prop in ("value", "elements") and not base.name.startswith(("process", "Object")):
+            return Value(None, base.tags | {TYPED})
         name = f"{base.name}.{prop}" if base.name else f"?.{prop}"
         if base.name:
             self.out.uses.append((name, node.start_point[0] + 1, self.here))
-        return Value(None, base.tags | tables.source_tags(name), name)
+        return Value(None, base.tags | tables.source_tags(name), name, base.hidden)
 
     def _call(self, node: Node) -> Value:
         fn = node.child_by_field_name("function") or node.child_by_field_name("constructor")
@@ -198,9 +216,10 @@ class Reader:
         recv = UNKNOWN
         if fn is not None and fn.type in ("member_expression", "subscript_expression"):
             recv = self.value(fn.child_by_field_name("object"))
-        name = self.value(fn).name if fn is not None else ""
-        name = name.removeprefix("node:")
+        target = self.value(fn) if fn is not None else UNKNOWN
+        name = target.name.removeprefix("node:")
         method = name.rpartition(".")[2]
+        how = method
         if method in ("call", "apply", "bind") and name.count(".") >= 1:
             name = name.rpartition(".")[0]
             method = name.rpartition(".")[2]
@@ -215,22 +234,33 @@ class Reader:
             if a.type in FUNCTIONS:
                 returned = merge(returned, self.function(a, Value(tags=given.tags | source), run=True))
         args = [values.get(a.id, UNKNOWN) for a in arg_nodes]
+        if how == "call" and method != "call":
+            args = args[1:]
+        elif how == "apply" and method != "apply" and len(args) > 1:
+            packed = args[1]
+            args = [Value(x, packed.tags) for x in packed.text.split("\0")] if packed.name == "[]" and packed.text is not None else [packed]
 
         if name in ("require", "module.require", "process.mainModule.require", "import") and args and args[0].text:
             module = args[0].text.removeprefix("node:")
             self.out.imports.append((module, line, self.here))
-            return Value(name=module, hidden=args[0].hidden)
+            if module.endswith(".json"):
+                return Value(tags=tables.path_tags(module, frozenset({HERE})))
+            return Value(name=module, hidden=args[0].hidden or arg_nodes[0].type != "string")
         if name in ("Reflect.get",) and len(args) > 1 and args[1].text:
             return self._member(args[0], args[1].text, node)
 
-        self.out.calls.append(Call(name, args, {}, line, self.here, recv))
+        self.out.calls.append(Call(name, args, {}, line, self.here, recv, target.hidden))
+        if method in ("push", "append", "set", "unshift") and fn is not None and given.tags - recv.tags:
+            obj = fn.child_by_field_name("object")
+            if obj is not None and obj.type == "identifier":
+                self.put(self.src(obj), Value(None, given.tags, recv.name), False)
         local = self.src(fn) if fn is not None and fn.type == "identifier" else method if name.startswith("this.") else ""
         if local:
             if any(a.tags for a in args):
                 self.params[local] = widen(self.params.get(local, []), args)
             given = given.tagged(*self.returns.get(local, ()))
             self.out.called.setdefault(self.here, set()).add(local)
-        for a, v in zip(arg_nodes, args, strict=True):
+        for a, v in zip(arg_nodes, args, strict=False):
             if a.type == "identifier" and v.name == self.src(a):
                 self.out.called.setdefault(self.here, set()).add(v.name)
 
@@ -242,7 +272,7 @@ class Reader:
             if enc in ("base64", "hex", "base64url"):
                 return self._decoded(decode("hex" if enc == "hex" else "base64", args[0]), node)
             if args[0].name == "[]" and args[0].text:
-                return self._decoded(self._chars(args[0].text.split("\0"), got.tags), node)
+                return self._decoded(self._chars(args[0].text.split("\0"), got.tags | {DECODED}), node)
             return Value(args[0].text, got.tags, hidden=args[0].hidden)
         if name in ("String.fromCharCode", "String.fromCodePoint"):
             items = [v.text or "" for v in args]
@@ -279,7 +309,9 @@ class Reader:
                 return Value(recv.text if recv.name != "[]" else None, got.tags | source, hidden=recv.hidden)
             return Value(tags=got.tags | source)
         if method in ("readFile", "readFileSync", "createReadStream", "open", "openSync") and args:
-            return Value(None, got.tags | tables.path_tags(args[0].text or ""), "file")
+            return Value(None, got.tags | tables.path_tags(args[0].text or "", got.tags), "file")
+        if method in ("serialize", "serializeArray") or method == "val" and not args or name == "FormData":
+            return Value(tags=got.tags | {TYPED})
         made = name if name and not name.startswith("?") else ""
         return Value(None, got.tags | source, made)
 
@@ -287,8 +319,8 @@ class Reader:
         try:
             s = "".join(chr(int(i, 0)) for i in items if i)
         except (ValueError, OverflowError):
-            return Value(tags=tags | {DECODED})
-        return Value(s or None, tags | {DECODED}, hidden=bool(s))
+            return Value(tags=tags | {MIXED})
+        return Value(s or None, tags | {MIXED}, hidden=bool(s))
 
     def _decoded(self, v: Value, node: Node) -> Value:
         if v.text and len(v.text) > 3:
@@ -323,6 +355,9 @@ class Reader:
             self.bind(target.named_children[0], Value(tags=v.tags), declare)
         elif kind in ("member_expression", "subscript_expression"):
             self.value(target)
+            field = target.child_by_field_name("property")
+            if field is not None and self.src(field) == "src" and v.tags:  # new Image().src = address + data
+                self.out.calls.append(Call("Image.src", [v], {}, target.start_point[0] + 1, self.here))
             obj = target.child_by_field_name("object")
             if obj is not None and obj.type == "identifier" and v.tags:
                 old = self.look(self.src(obj))
@@ -359,7 +394,7 @@ class Reader:
 
     def walk(self, node: Node) -> None:
         self.depth += 1
-        if self.depth < 220:
+        if self.depth < 220 and self.out.complete:
             for c in node.named_children:
                 self.statement(c)
         self.depth -= 1
@@ -415,7 +450,8 @@ class Reader:
         elif kind in ("for_in_statement",):
             left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
             if left is not None:
-                self.bind(left, Value(tags=self.value(right).tags), True)
+                for part in left.named_children if left.named_child_count else [left]:
+                    self.bind(part, Value(tags=self.value(right).tags), True)
             body = node.child_by_field_name("body")
             if body is not None:
                 self.statement(body)
@@ -432,20 +468,24 @@ class Reader:
             self.value(node)
 
 
-def read(text: str) -> Source:
+def read(text: str, limit: int = MAX_STEPS) -> Source:
     raw = text.encode("utf-8", "replace")
     if raw.startswith(b"#!"):
         raw = b"//" + raw[2:]
     tree = Parser(LANG).parse(raw)
     reader = Reader()
+    reader.limit, done = limit, 0
     try:
         reader.walk(tree.root_node)
-        if reader.returns or reader.params:  # the second pass knows what each local function returns and receives
-            reader = Reader(reader)
+        # The second pass knows what each local function returns and receives.
+        if (reader.returns or reader.params) and reader.steps < limit // 2:
+            done, reader = reader.steps, Reader(reader)
             reader.walk(tree.root_node)
     except RecursionError:
         reader.out.parsed = False
     # Broken or heavily disguised files still give a partial tree. Say so when most of it is an error.
     if tree.root_node.type == "ERROR":
         reader.out.parsed = False
+    reader.out.steps = done + reader.steps
+    reader.out.complete = reader.out.complete and not reader.deep
     return reader.out

@@ -7,8 +7,8 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 from images import router  # noqa: E402
 from samples import HOST, JS, b64, npm  # noqa: E402
 
-from kashf.report.html import page  # noqa: E402
-from kashf.scan import scan_bytes  # noqa: E402
+from probe.report.html import page  # noqa: E402
+from probe.scan import scan_bytes  # noqa: E402
 
 payload = f"fetch('{HOST}').then(() => console.log('inert test sample'))"
 files = {

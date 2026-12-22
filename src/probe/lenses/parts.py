@@ -34,7 +34,7 @@ PROGRAMS: list[Program] = [
         Hole("CVE-2016-2148", "", "1.24.2", "a flaw in the part that asks the network for an address", "ثغرة في الجزء الذي يطلب عنوانًا من الشبكة"),
         Hole("CVE-2021-42386", "1.16.0", "1.33.1", "a memory flaw in the awk tool", "ثغرة ذاكرة في أداة awk"),
     )),
-    Program("Dropbear SSH", _p(rb"(?:SSH-2\.0-dropbear_|Dropbear (?:SSH )?(?:server |multi-purpose )?v)(\d+\.\d+)"), (
+    Program("Dropbear SSH", _p(rb"(?:SSH-2\.0-dropbear_|Dropbear (?:SSH )?(?:server |sshd |multi-purpose )?v)(\d+\.\d+)"), (
         Hole("CVE-2016-7406", "", "2016.73", "a flaw that can let a stranger run commands over SSH", "ثغرة قد تسمح لغريب بتنفيذ أوامر عبر SSH"),
         Hole("CVE-2017-9078", "", "2017.74", "a memory flaw in the SSH server", "ثغرة ذاكرة في خادم SSH"),
     )),

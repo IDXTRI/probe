@@ -184,6 +184,8 @@ class Device:
             if len(data) > 4 * MB:
                 continue
             text = data.decode("utf-8", "replace")
+            if re.search(r"(^|/)(cgi-bin|cgi)/|\.cgi$", path):
+                self.web(path, text)
             if re.search(r"(^|/)(inetd\.conf|xinetd\.d/\S+)$", path):
                 self.inetd(path, text)
             elif path.endswith("inittab"):
@@ -270,6 +272,8 @@ class Device:
             self.add("open-shell", "stop", path, line, command)
         elif re.search(r"(^|[\s/;&|=\"'])u?telnetd\b(?!\S*\.pid)", command) and not re.search(r"\b(killall|kill|pkill|rm|pidof|stop)\b", command):
             self.add("telnet", "look" if lan else "stop", path, line, command)
+        elif re.search(r"\b\w*(debug|dbg|root|back)_?(shell|sh|door)\w*\b", command):
+            self.add("open-shell", "stop", path, line, command)
         elif m := re.search(r"(^|[\s/;&|])(v?s?ftpd|tftpd|in\.tftpd|rlogind|rshd|in\.rlogind|adbd|gdbserver|pure-ftpd|proftpd|bftpd)\b", command):
             if not re.search(r"\b(killall|kill|pkill|rm|pidof|stop)\b", command):
                 debug = m[2] in ("adbd", "gdbserver")
@@ -278,6 +282,8 @@ class Device:
     def script(self, path: str, text: str) -> None:
         for line, command in shell.lines(text):
             self.service(path, line, command)
+            if re.search(r"(^|[\s/;&|])(mini)?upnpd\b", command) and not re.search(r"\b(killall|kill|pkill|rm|pidof|stop)\b", command):
+                self.add("opens-doors", "look", path, line, command)
             for rule, detail in shell.judge(command):
                 if rule in ("pipe-to-shell", "reverse-shell", "hidden-command"):
                     self.add(rule, "stop", path, line, command, what=detail, hidden=detail if rule == "hidden-command" else "")
@@ -288,6 +294,13 @@ class Device:
                 self.add("open-to-internet", "stop", path, line, command)
             if m := re.search(r"\b(?:echo|printf)\s+(?:-e\s+)?[\"']?([\w-]+):([^\s\"'|\\]+)(?:\\n)?[\"']?\s*\|\s*chpasswd", command):
                 self.add("setting-password", "stop", path, line, command, what=f"{m[1]} / {m[2]}")
+
+    def web(self, path: str, text: str) -> None:
+        """A page script that passes something from the visitor's request to a shell."""
+        asked = r"\$\{?(QUERY_STRING|HTTP_|FORM_|REQUEST_|POST_|GET_|CMD|cmd)\w*"
+        for line, command in shell.lines(text):
+            if re.search(rf"\b(eval|(ba|a)?sh\s+-c|system|exec)\b[^\n]*({asked}|\$\(cat\)|`cat`)", command) or re.match(rf"[\"']?({asked})", command):
+                self.add("web-command", "stop", path, line, command)
 
     def inetd(self, path: str, text: str) -> None:
         for n, row in enumerate(text.splitlines(), 1):
@@ -346,6 +359,17 @@ class Device:
             self.add("unsafe-update", "look", path, n, row)
         if re.search(r"^\s*(option\s+)?check_signature\s*['\"]?\s*['\"]?0|(verify|check)_?(sig\w*|cert\w*)['\"]?\s*[=: ]\s*['\"]?(0|no|off|false)\b", low):
             self.add("unsafe-update", "look", path, n, row)
+        if "rtsp" in path.lower() and re.search(r"\bauth\w*\s*[=: ]\s*['\"]?(0|no|off|false|none)\b", low) \
+                or re.search(r"\ballow_anonymous\s+true", low):
+            self.add("no-login", "stop" if "rtsp" in path.lower() else "look", path, n, row)
+        if m := re.fullmatch(r"(admin|root|user|guest|support|administrator):([^:\s$]{1,40})", row):
+            known = m[2] in crypt.DEFAULTS
+            self.add("default-setting" if known else "password-in-file", "stop" if known else "look", path, n, row if known else f"{m[1]}:***",
+                     what=m[1], word=m[2] if known else "")
+        if "wireless" in path and (m := re.search(r"\bkey\s+['\"]?([^'\"\s]{8,63})", row)) and not re.search(r"\bnone\b", low):
+            known = m[1] in crypt.DEFAULTS or m[1].isdigit()
+            self.add("default-setting" if known else "password-in-file", "stop" if known else "note", path, n, row if known else row.replace(m[1], "***"),
+                     what="Wi-Fi", word=m[1] if known else "")
         if re.search(r"rtsp_?auth\w*\s*[=: ]\s*['\"]?(0|no|off|false|none)\b|anonymous_?(enable|access|login|view\w*)\s*[=: ]\s*['\"]?(1|yes|on|true)\b", low):
             self.add("no-login", "stop" if "rtsp" in low else "look", path, n, row)
 
