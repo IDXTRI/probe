@@ -72,3 +72,8 @@ def test_broken_files_do_not_crash() -> None:
         for _ in range(r.choice([1, 2, 8, 40])):
             d[r.randrange(zone)] = r.choice([0, 255, r.randrange(256)])
         scan_bytes("a", bytes(d[:r.randrange(len(d))] if r.random() < 0.2 else d))
+
+
+def test_a_start_up_file_counts_most_where_python_runs_it() -> None:
+    assert scan_bytes("a", wheel({"sitecustomize.py": "x = 1\n"})).verdict == "stop"
+    assert scan_bytes("a", wheel({"sample/deep/sitecustomize.py": "x = 1\n"})).verdict == "nothing"

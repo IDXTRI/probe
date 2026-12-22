@@ -23,9 +23,10 @@ code/rules.py code/shell.py  (shell.py is shared)
 ## Package lens
 
 1. Work out what runs without being asked: install scripts, `binding.gyp`, `setup.py`, build steps, `.pth` files. Follow their imports to other files.
-2. Parse the code into calls and texts. Undo simple encodings (base64, hex, character codes, joined pieces), and keep the decoded text to show it.
-3. Every value carries tags: came from a private file, the whole environment, the network, a decoder. Tags follow assignments, helper functions and callbacks.
-4. `rules.py` judges the calls. A finding has a rule, a level, a place, the line itself and when it runs.
+2. Decide the language of a file by how it is started, then by its ending, then by its first line.
+3. Parse the code into calls and texts. Undo simple encodings (base64, hex, character codes, joined pieces), and keep the decoded text to show it.
+4. Every value carries tags: came from a private file, the whole environment, the network, a decoder. Tags follow assignments, helper functions and callbacks.
+5. `rules.py` judges the calls. A finding has a rule, a level, a place, the line itself and when it runs.
 
 Levels: **stop** is something that harms you if it runs, **look** is your call, **note** is good to know.
 

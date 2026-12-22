@@ -452,7 +452,9 @@ def python(report: Report, tree: Tree, kind: str) -> None:
         if path.endswith(".pth") and (at_top or in_source):
             startup(p, path)
         elif base in ("sitecustomize.py", "usercustomize.py") and (at_top or in_source):
-            report.add(Finding("startup-file", "stop", path, 1, "", "startup", {"what": base}))
+            # Python runs it only from the top of the installed folder. Deeper in a source archive it may still be moved there.
+            direct = at_top or re.fullmatch(r"src/[^/]+", path)
+            report.add(Finding("startup-file", "stop" if direct else "look", path, 1, "", "startup", {"what": base}))
             p.mark(path, "startup", ("", "__main__"))
         elif path.endswith(".start") and at_top:  # PEP 829
             for n, row in enumerate(p.text(path).splitlines(), 1):

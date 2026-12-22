@@ -15,6 +15,8 @@ Installing a package can run its code on your computer before you have used a si
 You need Python 3.11 or newer.
 
 ```
+git clone https://github.com/IDXTRI/probe
+cd probe
 pip install -e .
 probe npm chalk
 probe pypi requests
@@ -58,21 +60,25 @@ False alarms on well-known real packages, where a "stop" is always wrong:
 |---|---|---|---|
 | Never seen, first version | 100 | 6 | 6 |
 | Same list after fixing | 100 | 0 | 6 |
-| New list, never seen, final version | 79 | 1 (prisma) | 3 |
+| Second list, never seen, after the first round of fixes | 79 | 1 (prisma, fixed since) | 3 |
+| Third list, never seen, after the second round | 80 | 1 (pdm, fixed since) | 5 |
 
 A second set of 20 unseen harmless packages and 2 clean images gave no false alarm. There is no second blind set with planted problems: the agent writing it was stopped by a safety filter.
 
-**One real router image:** OpenWrt 25.12.7 for the TP-Link Archer C7 v5. PROBE opened its file system (1,083 files) in about 2 seconds. On the first try 25 of its 26 findings were wrong, mostly code and sentences read as passwords. After fixing that, one finding is left and it is true: `root` has no password until the owner sets one. It also names the versions of Linux, BusyBox, Dropbear, dnsmasq and U-Boot tools inside.
+**One real router image:** OpenWrt 25.12.7 for the TP-Link Archer C7 v5. PROBE opened its kernel and its file system (1,083 files) in about 2 seconds. On the first try 25 of its 26 findings were wrong, mostly code and sentences read as passwords. After fixing that, one finding is left and it is true: `root` has no password until the owner sets one. It also names the versions of Linux, BusyBox, Dropbear, dnsmasq and U-Boot tools inside.
 
-Run them yourself with `python scripts/score.py` and `python scripts/normal.py fresh -v`. How the scores were kept honest is in [docs/DECISIONS.md](docs/DECISIONS.md).
+**Hiding places:** I put the same theft in 31 places, such as an install script without a file ending, a `tests` folder that the package loads, or a text file that is run as code. At first PROBE missed 13 completely and rated 9 too low. Now it says stop for 30. The last one is a damaged file that Python refuses to run, and PROBE reports it as unreadable.
+
+**Broken files:** about 80,000 randomly damaged packages and images, no crash and no hang.
+
+Run them yourself with `python scripts/score.py` and `python scripts/normal.py last -v` (it downloads the packages first). How the scores were kept honest is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## Limits
 
 - **"Nothing found" does not mean there is nothing.** Someone who tests against PROBE can get past it.
 - It still misses code that damages files on a certain date, a tool that sends its own logins to a second address, a text helper that quietly looks for crypto wallet addresses, and unsafe loading of a model file.
-- It follows whole objects, not single fields. That is why prisma is flagged: it passes all settings to a function that sends only one.
 - Compiled programs are listed but not analysed.
-- The firmware part was tested on small images made for this project and on one real OpenWrt image, which I also used for fixing. Expect wrong findings on other makers' files. In that image the compressed kernel stayed closed. Whatever cannot be opened is listed in the report.
+- The firmware part was tested on small images made for this project and on one real OpenWrt image, which I also used for fixing. Expect wrong findings on other makers' files. Whatever cannot be opened is listed in the report.
 - Very large packages reach a work limit. Code that runs by itself is read first, and the report lists what was not followed.
 - It works next to your antivirus and does not replace it.
 

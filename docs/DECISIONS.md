@@ -29,6 +29,7 @@ If you do this for a living, use those. PROBE is for the person about to press E
 - **Known holes: a short hand-checked list** with ranges from the [NVD](https://nvd.nist.gov). A version number cannot show whether the maker fixed it quietly, and the report says so.
 - **A name close to a famous one is only a note,** unless the package also runs code during installation.
 - **A work limit per package,** counted in pieces of code and not in seconds, so the result is the same on every computer. Code that runs by itself is read first, so filling a package with junk does not hide an install script.
+- **How a file is started decides what it is.** `node readme.txt` runs a text file as code, so the ending proves nothing. PROBE follows install commands, `npm run` chains, `cd`, entry points, workers and packages carried inside, and reads whatever they start.
 - **The name** stands for Package, ROuter and Binary Examiner.
 - **Warm light page by default,** with a dark switch. The page may not load or send anything (a strict content policy), because it shows text from hostile files.
 - **Samples are inert.** Ours and the blind ones stop at their first line and point to `.invalid` addresses. They are kept as text inside Python files, so nobody can install one by accident.
@@ -39,8 +40,9 @@ If you do this for a living, use those. PROBE is for the person about to press E
 2. A separate AI agent wrote `tests/blind_samples.py`. It was told not to look at the detector.
 3. A linter printed about five fragments of that file on my screen before scoring. So the blind score is taken from the commit in step 1, which is older than that.
 4. Everything fixed afterwards is reported as a second number, which is no longer blind.
-5. After fixing, the detector was committed again (`ff17109`). Then a new list of 79 well-known packages, 20 new harmless samples and 2 new clean images were scored once. The package part has not changed since.
+5. After fixing, the detector was committed again (`ff17109`). Then a new list of 79 well-known packages, 20 new harmless samples and 2 new clean images were scored once.
 6. Later the firmware part met its first real image, OpenWrt 25.12.7 for the Archer C7 v5 (checksum verified, not included here). The first result was 1 right finding out of 26. The rules were then fixed on that same image, so its clean result now is not a blind score.
+7. A second round of work followed: hiding places, damaged files, the prisma alarm. The detector was committed again (`f97b536`) and another new list of 80 well-known packages was scored once: 1 wrong stop (pdm). Only that alarm was fixed afterwards, by looking at whether Python would really run a start-up file from where it lies.
 
 A second set of planted problems was planned too. The agent writing it was stopped by a safety filter, and I did not try to get around that. So there is no blind number for how well the fixed version finds new tricks.
 
