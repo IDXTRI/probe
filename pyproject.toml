@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kashf"
+version = "0.1.0"
+description = "Look inside a package or a router's firmware before you trust it. Reads, never runs."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Hassan (@IDXTRI)" }]
+dependencies = ["tree-sitter>=0.25", "tree-sitter-javascript>=0.23"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11"]
+
+[project.scripts]
+kashf = "kashf.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"kashf.report" = ["*.css", "*.js", "fonts/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+
+[tool.ruff]
+line-length = 150
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["E501", "SIM102", "SIM905"]  # pattern and sentence tables read better on one line
+
+[tool.mypy]
+strict = true
+files = ["src"]

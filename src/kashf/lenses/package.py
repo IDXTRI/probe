@@ -1,0 +1,362 @@
+"""The package lens: npm and Python packages."""
+from __future__ import annotations
+
+import hashlib
+import json
+import posixpath
+import re
+import tomllib
+from collections.abc import Callable, Iterable
+
+from ..code import js, py, rules, shell, tables
+from ..code.events import Source
+from ..model import Entry, Fact, Finding, Gap, Report
+from ..unpack import MB, Budget, Tree, nested
+from .names import near
+
+JS = (".js", ".cjs", ".mjs", ".jsx")
+SCRIPT = (".sh", ".bash", ".ps1", ".bat", ".cmd")
+PROGRAMS = ((b"\x7fELF", "Linux"), (b"MZ", "Windows"), (b"\xcf\xfa\xed\xfe", "macOS"), (b"\xca\xfe\xba\xbe", "macOS"))
+TESTS = re.compile(r"(^|/)(tests?|testing|__tests__|spec|examples?|docs?|benchmarks?|fixtures?|samples?|demo)(/|$)|(^|/)(conftest|test_\w+|\w+_test)\.py$"
+                   r"|\.(test|spec)\.\w+$", re.I)
+MAX_PARSE = 6 * MB
+# A file without any of these words cannot trigger a rule that needs parsing.
+WORTH = re.compile(rb"exec|eval|Function|constructor|child_process|subprocess|spawn|popen|system|fetch|request|http|socket|net\b|environ|process\.env"
+                   rb"|\.ssh|\.aws|\.npmrc|\.pypirc|Cookies|Login Data|wallet|b64|base64|fromCharCode|fromhex|marshal|zlib|chr\(|clipboard|pynput"
+                   rb"|urllib|rmtree|rmSync|\\x[0-9a-f]{2}\\x|getattr|__import__|import_module|require\(\s*[^'\"\s]", re.I)
+# Start-up lines that setuptools itself writes, recognised by their exact text with the names removed.
+ORDINARY_PTH: set[str] = {"278fa25816339998", "402eef4a633ee646", "55bd88f97cecff22"}
+STEPS = ("preinstall", "install", "postinstall")
+USUAL = re.compile(r"^\s*(node-gyp(-build)?(-optional-packages)?( rebuild| configure| build)?( --[\w=-]+)*|prebuild-install( [^;&|]*)?|husky( install)?"
+                   r"|opencollective( postinstall)?|patch-package|(npx )?only-allow \w+|echo [^;&|`$]*|exit 0|true"
+                   r"|cmake-js( \w+)*|node-pre-gyp( [\w-]+)*)(\s*(\|\||&&)\s*(node-gyp rebuild( --[\w=-]+)*|exit 0|true|echo [^;&|`$]*))*\s*$")
+
+
+class Package:
+    def __init__(self, report: Report, files: dict[str, Entry]) -> None:
+        self.r, self.files = report, files
+        self.sources: dict[str, Source] = {}
+        self.when: dict[str, dict[str, str]] = {}  # file -> {scope: when}, for code that runs by itself
+
+    def text(self, path: str) -> str:
+        return self.files[path].data.decode("utf-8-sig", "replace")
+
+    def source(self, path: str) -> Source | None:
+        """Parse on demand and remember."""
+        if path not in self.sources:
+            data = self.files[path].data
+            if len(data) > MAX_PARSE:
+                self.r.gaps.append(Gap("too-long", path))
+                return None
+            s = py.read(self.text(path)) if path.endswith((".py", ".pyw")) else js.read(self.text(path))
+            if not s.parsed and not TESTS.search(path):
+                self.r.gaps.append(Gap("not-parsed", path))
+            self.sources[path] = s
+        return self.sources[path]
+
+    # -- when does code run --
+
+    def mark(self, path: str, when: str, roots: Iterable[str] = ("",)) -> None:
+        """This file is loaded at that moment, and so is everything it loads by itself."""
+        todo: list[tuple[str, tuple[str, ...]]] = [(path, tuple(roots))]
+        while todo:
+            path, scopes = todo.pop()
+            if path not in self.files:
+                continue
+            seen = self.when.setdefault(path, {})
+            s = self.source(path)
+            if s is None:
+                seen.setdefault("", when)
+                continue
+            fresh = {sc for sc in s.auto_scopes(scopes) if rank(when) < rank(seen.get(sc, "called"))}
+            if not fresh:
+                continue
+            seen.update({sc: when for sc in fresh})
+            handed = {name for sc in fresh for name in s.called.get(sc, ())}
+            handed |= {c.name.rpartition(".")[2] for c in s.calls if c.scope in fresh and "." in c.name}
+            for module, _, scope in s.imports:
+                if scope in fresh and (target := self.resolve(path, module)):
+                    todo.append((target, ("", *sorted(handed))))
+            # node other.js, python other.py
+            for c in s.calls:
+                if c.scope in fresh and tables.PROCESS_CALLS.match(c.name):
+                    todo += [(t, ("", "__main__")) for t in self.mentioned(rules.command_text(c), path)]
+
+    def resolve(self, path: str, module: str) -> str:
+        here = posixpath.dirname(path)
+        if path.endswith((".py", ".pyw")):
+            up = len(module) - len(module.lstrip("."))
+            base = module.lstrip(".").replace(".", "/")
+            for _ in range(max(0, up - 1)):
+                here = posixpath.dirname(here)
+            roots = [here] if up else [here, "", *sorted({p.split("/")[0] for p in self.files if "/" in p and not up})[:3]]
+            for r in roots:
+                stem = posixpath.join(r, base) if base else r
+                for c in (f"{stem}.py", f"{stem}/__init__.py"):
+                    if c in self.files:
+                        return c
+            return ""
+        if not module.startswith("."):
+            return ""
+        stem = posixpath.normpath(posixpath.join(here, module))
+        return next((c for c in (stem, *(stem + e for e in JS), *(f"{stem}/index{e}" for e in JS)) if c in self.files), "")
+
+    def mentioned(self, command: str, path: str = "") -> list[str]:
+        """Files of this package named in a command line."""
+        out = []
+        for word in re.split(r"[\s\"'();&|<>=,]+", command):
+            word = re.sub(r"^\{\}/|^\./", "", word)
+            if not word or len(word) > 200:
+                continue
+            for base in (posixpath.dirname(path), ""):
+                c = posixpath.normpath(posixpath.join(base, word))
+                hit = next((x for x in (c, *(c + e for e in JS), *(f"{c}/index{e}" for e in JS)) if x in self.files), "")
+                if hit and hit.endswith((*JS, ".py", *SCRIPT)):
+                    out.append(hit)
+                    break
+        return out
+
+    # -- judging --
+
+    def command(self, command: str, path: str, line: int, when: str, label: str) -> None:
+        """A command line that the package manager itself runs."""
+        self.r.facts.append(Fact("runs", f"{label}: {rules.show(command, 160)}", path, line, when))
+        for rule, detail in shell.judge(command):
+            level = "look" if rule in ("fingerprint",) else "stop"
+            self.r.add(Finding(rule, level, path, line, rules.show(command), when,
+                               {"what": rules.show(detail, 300), "hidden": rules.show(detail, 600) if rule == "hidden-command" else ""}))
+        if m := tables.DROP_HOSTS.search(command):
+            self.r.add(Finding("drop-host", "stop", path, line, rules.show(command), when, {"host": m[0]}))
+        for url in tables.URL.findall(command):
+            host = re.sub(r"^\w+://([^/@]*@)?", "", url).split("/")[0]
+            self.r.facts.append(Fact("connects", rules.show(host, 100), path, line, when))
+        for flag in re.finditer(r"\b(node|bun)\s+(?:-e|--eval|-p)\s+(\"(?:[^\"\\]|\\.)*\"|'[^']*')|\bpython[23]?\s+-c\s+(\"(?:[^\"\\]|\\.)*\"|'[^']*')", command):
+            code = (flag[2] or flag[3])[1:-1].replace('\\"', '"')
+            s = js.read(code) if flag[2] else py.read(code)
+            self.verdicts(s, path, lambda _: when, [code] * 1, line)
+        for target in self.mentioned(command):
+            if target.endswith(SCRIPT):
+                self.script(target, when)
+            else:
+                self.mark(target, when, ("", "__main__"))
+
+    def script(self, path: str, when: str) -> None:
+        for line, command in shell.lines(self.text(path)):
+            for rule, detail in shell.judge(command):
+                auto = when in rules.QUIET
+                level = "stop" if auto and rule != "fingerprint" else "look" if auto or rule in ("reverse-shell", "secret-theft") else "note"
+                self.r.add(Finding(rule, level, path, line, rules.show(command), when,
+                                   {"what": rules.show(detail, 300), "hidden": rules.show(detail, 600) if rule == "hidden-command" else ""}))
+            if (m := tables.DROP_HOSTS.search(command)) and when in rules.QUIET:
+                self.r.add(Finding("drop-host", "stop", path, line, rules.show(command), when, {"host": m[0]}))
+            if when in rules.QUIET:
+                for target in self.mentioned(command, path):
+                    if target != path and target not in self.when:
+                        if target.endswith(SCRIPT):
+                            self.when[target] = {"": when}
+                            self.script(target, when)
+                        else:
+                            self.mark(target, when, ("", "__main__"))
+
+    def verdicts(self, s: Source, path: str, when: Callable[[str], str], lines: list[str], line: int = 0) -> None:
+        v = rules.judge(s, path, when, lines)
+        for f in v.findings:
+            f.line = line or f.line
+            self.r.add(f)
+        self.r.facts += v.facts
+
+    def code(self, path: str) -> None:
+        data = self.files[path].data
+        text = self.text(path)
+        in_tests = bool(TESTS.search(path))
+        marks = self.when.get(path, {})
+        top = marks.get("", "called" if in_tests else "import")
+        if not (in_tests and not marks):
+            for f in rules.judge_text(text, path, top):
+                self.r.add(f)
+        if path not in self.sources and not WORTH.search(data):
+            return
+        s = self.source(path)
+        if s is None or in_tests and not marks:
+            return
+        loaded = s.auto_scopes()
+
+        def when(scope: str) -> str:
+            return marks.get(scope) or ("import" if scope in loaded else "called")
+
+        self.verdicts(s, path, when, text.splitlines())
+
+    def everything(self) -> None:
+        for path, entry in self.files.items():
+            data = entry.data
+            if rules.EICAR.encode() in data[:4096]:
+                self.r.add(Finding("eicar", "stop", path, 1))
+            for magic, system in PROGRAMS:
+                if data.startswith(magic) and len(data) > 512:
+                    self.r.facts.append(Fact("contains", system, path))
+                    self.r.gaps.append(Gap("program", path))
+            if path.endswith((".py", ".pyw", *JS)):
+                self.code(path)
+            elif path.endswith(SCRIPT) and path not in self.when and not TESTS.search(path):
+                self.script(path, "called")
+            elif path.endswith((".pyc", ".node", ".wasm")) and not data.startswith((b"\x7fELF", b"MZ", b"\xcf\xfa")):
+                self.r.gaps.append(Gap("program", path))
+
+
+def rank(when: str) -> int:
+    return ("install", "startup", "import", "called", "").index(when)
+
+
+# --- npm -------------------------------------------------------------------------------------------------------------
+
+def npm(report: Report, tree: Tree) -> None:
+    files = strip_root(tree.files)
+    p = Package(report, files)
+    try:
+        manifest = json.loads(p.text("package.json"))
+        if not isinstance(manifest, dict):
+            raise ValueError
+    except (KeyError, ValueError, RecursionError):
+        manifest = {}
+        report.gaps.append(Gap("no-manifest", "package.json"))
+    raw = p.text("package.json").splitlines() if "package.json" in files else []
+    report.about.setdefault("name", str(manifest.get("name", "")))
+    report.about.setdefault("version", str(manifest.get("version", "")))
+
+    scripts = manifest.get("scripts")
+    scripts = scripts if isinstance(scripts, dict) else {}
+    runs = False
+    for step in STEPS:
+        command = scripts.get(step)
+        if isinstance(command, str) and command.strip():
+            runs = True
+            line = next((i for i, s in enumerate(raw, 1) if f'"{step}"' in s), 1)
+            p.command(command, "package.json", line, "install", step)
+            if not USUAL.match(command):
+                report.add(Finding("install-script", "note", "package.json", line, rules.show(command), "install", {"what": step}))
+    if "binding.gyp" in files:
+        gyp = p.text("binding.gyp")
+        if not any(isinstance(scripts.get(s), str) for s in ("preinstall", "install")):
+            report.facts.append(Fact("runs", "binding.gyp: node-gyp rebuild", "binding.gyp", 1, "install"))
+        for m in re.finditer(r"<!@?\(((?:[^()]|\([^()]*\))*)\)", gyp):
+            if not re.match(r"\s*node\s+-(p|e)\s+[\"'\\]+require\([^)]*\)(\.\w+)*[\"'\\]+\s*$", m[1]):
+                p.command(m[1].replace("\\", ""), "binding.gyp", gyp.count("\n", 0, m.start()) + 1, "install", "binding.gyp")
+
+    for field_name in ("dependencies", "optionalDependencies"):
+        deps = manifest.get(field_name)
+        for dep, spec in (deps.items() if isinstance(deps, dict) else ()):
+            if isinstance(spec, str) and re.match(r"(git\+|git:|https?:|github:|ssh:)|^[\w.-]+/[\w.-]+(#|$)", spec):
+                line = next((i for i, s in enumerate(raw, 1) if f'"{dep}"' in s), 1)
+                report.add(Finding("outside-registry", "look", "package.json", line, rules.show(f"{dep}: {spec}"), "install", {"what": dep}))
+    typo(report, "npm", runs)
+    p.everything()
+
+
+# --- Python ----------------------------------------------------------------------------------------------------------
+
+def python(report: Report, tree: Tree, kind: str) -> None:
+    files = strip_root(tree.files) if kind == "sdist" else tree.files
+    p = Package(report, files)
+    meta = next((f for f in files if f.endswith(".dist-info/METADATA") or f == "PKG-INFO"), "")
+    if meta:
+        head = p.text(meta).split("\n\n")[0]
+        for key in ("Name", "Version"):
+            if m := re.search(rf"^{key}: *(.+)$", head, re.M):
+                report.about.setdefault(key.lower(), m[1].strip())
+        for m in re.finditer(r"^Requires-Dist: *(\S+) *@ *(\S+)", head, re.M):
+            report.add(Finding("outside-registry", "look", meta, 0, rules.show(m[0]), "install", {"what": m[1]}))
+    runs = False
+    if kind == "sdist":
+        if "setup.py" in files:
+            runs = True
+            report.facts.append(Fact("runs", "setup.py", "setup.py", 1, "install"))
+            p.mark("setup.py", "install", ("", "__main__"))
+        try:
+            build = tomllib.loads(p.text("pyproject.toml")).get("build-system", {}) if "pyproject.toml" in files else {}
+        except (tomllib.TOMLDecodeError, RecursionError):
+            build = {}
+            report.gaps.append(Gap("not-parsed", "pyproject.toml"))
+        where = build.get("backend-path")
+        if isinstance(where, list) and isinstance(build.get("build-backend"), str):
+            module = build["build-backend"].split(":")[0].replace(".", "/")
+            hooks = ("", "build_wheel", "build_sdist", "get_requires_for_build_wheel", "prepare_metadata_for_build_wheel", "build_editable")
+            for base in where:
+                for c in (f"{module}.py", f"{module}/__init__.py"):
+                    target = posixpath.normpath(posixpath.join(str(base), c))
+                    if target in files:
+                        report.facts.append(Fact("runs", f"build step: {target}", target, 1, "install"))
+                        p.mark(target, "install", hooks)
+    for path in files:
+        base = path.rsplit("/", 1)[-1]
+        at_top = "/" not in path or re.match(r"[^/]+\.data/(purelib|platlib)/[^/]+$", path)
+        in_source = kind == "sdist" and not TESTS.search(path) and "!/" not in path
+        if path.endswith(".pth") and (at_top or in_source):
+            startup(p, path)
+        elif base in ("sitecustomize.py", "usercustomize.py") and (at_top or in_source):
+            report.add(Finding("startup-file", "stop", path, 1, "", "startup", {"what": base}))
+            p.mark(path, "startup", ("", "__main__"))
+        elif path.endswith(".start") and at_top:  # PEP 829
+            for n, row in enumerate(p.text(path).splitlines(), 1):
+                module, _, func = row.strip().partition(":")
+                if module and not module.startswith("#"):
+                    report.add(Finding("startup-file", "look", path, n, rules.show(row), "startup", {"what": base}))
+                    if target := p.resolve(path.replace(".start", ".py"), module):
+                        p.mark(target, "startup", ("", func))
+    typo(report, "pypi", runs)
+    p.everything()
+
+
+def startup(p: Package, path: str) -> None:
+    """A .pth file: every line that begins with "import" runs each time Python starts."""
+    for n, row in enumerate(p.text(path).splitlines(), 1):
+        if not re.match(r"import[ \t]", row):
+            continue
+        shape = re.sub(r"\s+", "", re.sub(r"'[\w.-]*'", "''", row))
+        if hashlib.sha256(shape.encode()).hexdigest()[:16] in ORDINARY_PTH:
+            p.r.facts.append(Fact("runs", f"{path} (written by setuptools)", path, n, "startup"))
+            continue
+        s = py.read(row)
+        p.r.facts.append(Fact("runs", f"{path}: {rules.show(row, 120)}", path, n, "startup"))
+        before = len(p.r.findings)
+        p.verdicts(s, path, lambda _: "startup", [row], n)
+        odd = len(row) > 300 or re.search(r"exec|eval|b64|subprocess|os\.system|urlopen|socket|compile\(", row)
+        if len(p.r.findings) == before:
+            p.r.add(Finding("startup-file", "stop" if odd else "look", path, n, rules.show(row), "startup", {"what": path}))
+        for module, _, _ in s.imports:
+            if target := p.resolve(path[:-4] + ".py", module):
+                p.mark(target, "startup")
+
+
+def typo(report: Report, registry: str, runs: bool) -> None:
+    name = report.about.get("name", "")
+    if other := near(name, registry):
+        report.add(Finding("look-alike", "look" if runs else "note", "package.json" if registry == "npm" else "METADATA", 0, name,
+                           values={"what": name, "other": other}))
+
+
+def strip_root(files: dict[str, Entry]) -> dict[str, Entry]:
+    """npm and source archives keep everything in one top folder."""
+    tops = {p.split("/", 1)[0] for p in files if "/" in p}
+    if len(tops) == 1 and all("/" in p for p in files):
+        return {p.split("/", 1)[1]: e for p, e in files.items()}
+    if "package/package.json" in files:
+        return {p.removeprefix("package/"): e for p, e in files.items()}
+    return files
+
+
+def inspect(report: Report, tree: Tree, kind: str, budget: Budget) -> None:
+    for name, why in tree.escapes:
+        report.add(Finding("escapes", "stop", rules.show(name, 200), 0, rules.show(name), "install", {"what": why}))
+    report.gaps += tree.gaps
+    for path, inner in nested(tree, budget):
+        report.facts.append(Fact("contains", "archive", path))
+        for name, why in inner.escapes:
+            # The installer does not open archives inside the package, so this only matters if something else does.
+            report.add(Finding("escapes", "note" if TESTS.search(path) else "look", f"{path}!/{rules.show(name, 200)}", 0, rules.show(name), "", {"what": why}))
+        for sub, entry in inner.files.items():
+            tree.files[f"{path}!/{sub}"] = entry
+    if kind == "npm":
+        npm(report, tree)
+    else:
+        python(report, tree, kind)
+    report.files = {p: len(e.data) or e.size for p, e in tree.files.items()}

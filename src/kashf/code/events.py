@@ -1,0 +1,157 @@
+"""The shared picture of a source file: which calls it makes, with what, and when they run.
+
+Each language front end (py.py, js.py) turns syntax into these. rules.py then judges them the same way for both.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import codecs
+import re
+import zlib
+from dataclasses import dataclass, field
+
+# Where a value came from. Tags travel with values through assignments, calls and callbacks.
+DECODED, NET, SECRET, ENV, HOST, CLIP = "decoded", "net", "secret", "env", "host", "clip"
+MAX_TEXT = 400_000
+
+
+@dataclass(frozen=True)
+class Value:
+    text: str | None = None  # known constant content
+    tags: frozenset[str] = frozenset()
+    name: str = ""  # dotted name when the value is a module, function or class
+    hidden: bool = False  # the text was encoded in the source and we decoded it
+
+    def tagged(self, *tags: str) -> Value:
+        return Value(self.text, self.tags | set(tags), self.name, self.hidden)
+
+
+UNKNOWN = Value()
+
+
+def merge(*values: Value) -> Value:
+    tags: frozenset[str] = frozenset()
+    for v in values:
+        tags |= v.tags
+    return Value(tags=tags)
+
+
+def concat(a: Value, b: Value) -> Value:
+    text = None
+    if a.text is not None and b.text is not None and len(a.text) + len(b.text) < MAX_TEXT:
+        text = a.text + b.text
+    return Value(text, a.tags | b.tags, hidden=a.hidden or b.hidden)
+
+
+@dataclass
+class Call:
+    name: str  # dotted, for example child_process.exec
+    args: list[Value]
+    kwargs: dict[str, Value]
+    line: int
+    scope: str  # function it sits in, "" for top level
+    recv: Value = UNKNOWN  # the object a method is called on
+
+    def all(self) -> Value:
+        return merge(self.recv, *self.args, *self.kwargs.values())
+
+    def text(self, i: int = 0) -> str:
+        return (self.args[i].text or "") if i < len(self.args) else ""
+
+
+@dataclass
+class Text:
+    value: str
+    line: int
+    scope: str
+    hidden: bool = False
+
+
+@dataclass
+class Source:
+    calls: list[Call] = field(default_factory=list)
+    texts: list[Text] = field(default_factory=list)
+    uses: list[tuple[str, int, str]] = field(default_factory=list)  # (dotted name read, line, scope)
+    imports: list[tuple[str, int, str]] = field(default_factory=list)  # (module, line, scope)
+    called: dict[str, set[str]] = field(default_factory=dict)  # scope -> local functions it calls
+    parsed: bool = True
+
+    def auto_scopes(self, roots: tuple[str, ...] = ("",)) -> set[str]:
+        """Functions that run as soon as the file is loaded, because loaded code calls them."""
+        seen, todo = set(roots), list(roots)
+        while todo:
+            for name in self.called.get(todo.pop(), ()):
+                if name not in seen:
+                    seen.add(name)
+                    todo.append(name)
+        return seen
+
+
+# --- undoing simple encodings ----------------------------------------------------------------------------------------
+
+def printable(raw: bytes) -> str | None:
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    odd = sum(1 for c in text[:4000] if not c.isprintable() and c not in "\r\n\t")
+    return text if odd * 20 <= len(text[:4000]) else None
+
+
+def unbase64(text: str) -> bytes | None:
+    text = re.sub(r"\s+", "", text)
+    if len(text) < 4 or len(text) > MAX_TEXT or not re.fullmatch(r"[A-Za-z0-9+/_-]+=*", text):
+        return None
+    try:
+        return base64.b64decode(text.replace("-", "+").replace("_", "/").rstrip("=") + "=" * (-len(text.rstrip("=")) % 4))
+    except (binascii.Error, ValueError):
+        return None
+
+
+def unhex(text: str) -> bytes | None:
+    text = re.sub(r"\s+", "", text)
+    try:
+        return bytes.fromhex(text) if len(text) >= 2 else None
+    except ValueError:
+        return None
+
+
+def as_bytes(text: str) -> bytes:
+    """Constants keep raw bytes as latin-1 text when they are not readable."""
+    try:
+        return text.encode("latin-1")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "replace")
+
+
+def decode(kind: str, v: Value) -> Value:
+    """Apply one decoder. The result is always tagged, and has text when the input was known."""
+    out: bytes | None = None
+    if v.text is not None:
+        if kind == "base64":
+            out = unbase64(v.text)
+        elif kind == "base32":
+            try:
+                out = base64.b32decode(v.text)
+            except (binascii.Error, ValueError):
+                out = None
+        elif kind == "base85":
+            try:
+                out = base64.b85decode(v.text)
+            except ValueError:
+                out = None
+        elif kind == "hex":
+            out = unhex(v.text)
+        elif kind == "zlib":
+            try:
+                out = zlib.decompressobj(47).decompress(as_bytes(v.text), MAX_TEXT)
+            except zlib.error:
+                out = None
+        elif kind == "rot13":
+            return Value(codecs.decode(v.text, "rot13"), v.tags | {DECODED}, hidden=True)
+        elif kind == "url":
+            from urllib.parse import unquote
+            return Value(unquote(v.text), v.tags | {DECODED}, hidden=True)
+    text = None if out is None else printable(out) if printable(out) is not None else out.decode("latin-1")
+    return Value(text, v.tags | {DECODED}, hidden=text is not None)
