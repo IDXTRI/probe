@@ -67,7 +67,7 @@ Run them yourself with `python scripts/score.py` and `python scripts/normal.py f
 ## Limits
 
 - **"Nothing found" does not mean there is nothing.** Someone who tests against PROBE can get past it.
-- It still misses code that damages files on a certain date, a tool that sends its own logins to a second address, and unsafe loading of a model file.
+- It still misses code that damages files on a certain date, a tool that sends its own logins to a second address, a text helper that quietly looks for crypto wallet addresses, and unsafe loading of a model file.
 - It follows whole objects, not single fields. That is why prisma is flagged: it passes all settings to a function that sends only one.
 - Compiled programs are listed but not analysed.
 - The firmware part was tested only on small images made for this project, never on a real router's file. Encrypted firmware cannot be opened, and the report says so.
