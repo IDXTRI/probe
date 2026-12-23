@@ -6,7 +6,29 @@ import re
 import warnings
 
 from . import tables
-from .events import DATA, DECODED, HERE, LOOSE, MIXED, UNKNOWN, Call, Source, Text, Value, concat, decode, merge, split_address, widen
+from .events import (
+    DATA,
+    DATE,
+    DECODED,
+    FIXED,
+    HERE,
+    LOGINS,
+    LOOSE,
+    MIXED,
+    NOW,
+    SECRET,
+    UNKNOWN,
+    Call,
+    Source,
+    Text,
+    Value,
+    by_date,
+    concat,
+    decode,
+    merge,
+    split_address,
+    widen,
+)
 
 DECODERS = {
     "base64.b64decode": "base64", "base64.urlsafe_b64decode": "base64", "base64.standard_b64decode": "base64",
@@ -28,6 +50,7 @@ class Reader(ast.NodeVisitor):
         self.vars: list[dict[str, Value]] = [{}]
         self.names: dict[str, str] = {}  # local name -> dotted name
         self.classes: dict[str, list[str]] = {}
+        self.fields: dict[str, frozenset[str]] = dict(before.fields) if before else {}  # self.x that holds something private
         self.depth = 0
         self.steps = 0
 
@@ -87,6 +110,10 @@ class Reader(ast.NodeVisitor):
         if isinstance(node, ast.Attribute):
             base = self.value(node.value)
             name = f"{base.name}.{node.attr}" if base.name else ""
+            if NOW in base.tags and node.attr in ("hour", "day", "month", "year"):
+                return Value(tags=frozenset({DATE}))
+            if isinstance(node.value, ast.Name) and node.value.id == "self" and node.attr in self.fields:  # kept by another method
+                base = Value(None, base.tags | self.fields[node.attr])
             if name:
                 self.out.uses.append((name, node.lineno, self.here))
             return Value(None, base.tags | tables.source_tags(name), name)
@@ -116,8 +143,18 @@ class Reader(ast.NodeVisitor):
             if out.text:
                 self.out.texts.append(Text(out.text, node.lineno, self.here))
             return out
+        if isinstance(node, ast.Compare):
+            left = self.value(node.left)
+            for right in node.comparators:
+                other = self.value(right)
+                if by_date(left, other, 1.5e9):
+                    self.out.clock.append((node.lineno, self.here))
+                left = other
+            return UNKNOWN
         if isinstance(node, ast.Subscript):
             base = self.value(node.value)
+            if LOGINS in base.tags and not isinstance(node.slice, ast.Slice):  # one named login, not the whole file
+                base = Value(base.text, base.tags - {LOGINS}, base.name, base.hidden)
             key = node.slice
             if isinstance(key, ast.Slice):
                 step = key.step
@@ -218,6 +255,14 @@ class Reader(ast.NodeVisitor):
             whole = (recv.text or "{}") + "/" + args[0].text
             self.out.texts.append(Text(whole, node.lineno, self.here))
             return Value(whole, everything.tags)
+        if name in ("time.time", "datetime.datetime.now", "datetime.datetime.utcnow", "datetime.datetime.today", "datetime.date.today"):
+            return Value(tags=frozenset({NOW}))
+        if name in ("datetime.datetime", "datetime.date") and args and (args[0].text or "").isdigit():
+            return Value(tags=frozenset({FIXED}))
+        if NOW in recv.tags and method in ("weekday", "isoweekday"):
+            return Value(tags=frozenset({DATE}))
+        if method == "get" and LOGINS in recv.tags:
+            return Value(None, everything.tags - {LOGINS})
         if name in ("os.getenv", "os.environ.get", "os.environ.pop") and args:
             return Value(tags=tables.env_name_tags(args[0].text or ""))
         if method == "replace" and recv.text is not None and len(args) == 2 and None not in (args[0].text, args[1].text):
@@ -262,6 +307,9 @@ class Reader(ast.NodeVisitor):
             self.bind(target.value, Value(tags=v.tags))
         elif isinstance(target, (ast.Subscript, ast.Attribute)):
             self.value(target)
+            if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "self" and v.tags & {SECRET, LOGINS}:
+                self.fields[target.attr] = self.fields.get(target.attr, frozenset()) | v.tags & {SECRET, LOGINS}
+                return
             if isinstance(target.value, ast.Name):  # data["x"] = secret taints data
                 old = self.look(target.value.id)
                 if v.tags - old.tags:

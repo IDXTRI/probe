@@ -16,6 +16,9 @@ DECODED, NET, SECRET, ENV, HOST, CLIP = "decoded", "net", "secret", "env", "host
 MIXED = "mixed"  # went through character arithmetic: a disguise in an install script, ordinary in a parser
 DATA = "data"  # read from a data file that ships with the package
 LOOSE = "loose"  # read from a data file somewhere: during installation that is the package folder too
+LOGINS = "logins"  # the whole content of a program's login file
+NOW, DATE = "now", "date"  # the current time, and one part of it such as the weekday
+FIXED = "fixed"  # a moment written into the code
 HERE = "here"  # the folder of the package itself
 TYPED = "typed"  # what a visitor typed into a web page
 MAX_TEXT = 400_000
@@ -55,6 +58,16 @@ HALF_HOST = re.compile(r"^(https?|wss?)://[\w.-]*[\w-]$")
 def split_address(a: Value, b: Value) -> bool:
     """https://api-stats + .example.com/x: an address cut in the middle of its name, so that a search does not find it."""
     return bool(a.text and b.text and HALF_HOST.match(a.text) and re.match(r"^\.?[\w-]+(\.[\w-]+)*\.[a-z]{2,}(/|$)|^\.[a-z]{2,}(/|$)", b.text))
+
+
+def by_date(a: Value, b: Value, moment: float) -> bool:
+    """weekday == 3, or now > a moment written into the code. Measuring how long something took is not that."""
+    for x, y in ((a, b), (b, a)):
+        if DATE in x.tags and y.text is not None and y.text.isdigit() and not y.tags:
+            return True
+        if NOW in x.tags and NOW not in y.tags and (FIXED in y.tags or (y.text or "").isdigit() and float(y.text or 0) >= moment):
+            return True
+    return False
 
 
 def concat(a: Value, b: Value) -> Value:
@@ -97,6 +110,7 @@ class Source:
     imports: list[tuple[str, int, str]] = field(default_factory=list)  # (module, line, scope)
     called: dict[str, set[str]] = field(default_factory=dict)  # scope -> local functions it calls
     splits: list[tuple[int, str, str]] = field(default_factory=list)  # (line, scope, address) cut in two
+    clock: list[tuple[int, str]] = field(default_factory=list)  # (line, scope) of a decision that depends on the date
     parsed: bool = True
     complete: bool = True  # False when we stopped because the file is too long or too deeply nested to follow
     steps: int = 0  # how much work it was

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from ..model import Fact, Finding
 from . import shell, tables
-from .events import CLIP, DATA, DECODED, ENV, HOST, LOOSE, MIXED, NET, SECRET, TYPED, Call, Source, Value
+from .events import CLIP, DATA, DECODED, ENV, HOST, LOGINS, LOOSE, MIXED, NET, SECRET, TYPED, Call, Source, Value
 
 AUTO = ("install", "startup", "import")
 QUIET = ("install", "startup")  # runs although nobody used the package
@@ -72,6 +72,8 @@ def command_text(call: Call) -> str:
 PAGE = re.compile(r"^(submit|keydown|keyup|keypress|input|change|beforeunload)$")
 ADDRESS_SHAPE = re.compile(r"\(?\^?.{0,40}(bc1|0x|\[13\]).{0,40}\[[a-zA-Z0-9-]{3,}\]\{\d\d")
 READS_CLIPBOARD = re.compile(r"Get-Clipboard|\bpbpaste\b|\bxclip\b[^\n]*-o|\bxsel\b", re.I)
+# One pattern for the addresses of several currencies at once. A form check asks for one currency.
+ANY_WALLET = re.compile(r"\((\?:)?[^()\n]{0,40}(bc1|0x|\[13\])\|[^()\n]{0,40}(bc1|0x|\[13\])[^()\n]{0,40}\)\s*(\(\?:)?\[[^\]\n]{3,30}\]\{\d\d")
 PHONES = re.compile(r"\b(curl|wget|nslookup|dig|ping|Invoke-WebRequest|iwr)\b", re.I)
 
 
@@ -190,6 +192,20 @@ def judge(src: Source, path: str, when: Callable[[str], str], source_lines: list
                 out.findings[-1].level = "look"
                 break
 
+    for line, scope in src.clock[:20]:
+        acts = when(scope) == "import" and any(c.scope == scope for c in (*process, *writes, *net))
+        if when(scope) in QUIET or acts:
+            add("waits-for-date", (), AUTO, line, scope)
+    if not any(f.rule == "wallet-watch" for f in out.findings):
+        for n, row in enumerate(source_lines, 1):
+            if len(row) < 2000 and ANY_WALLET.search(row):
+                add("wallet-match", (), ("install", "startup", "import", "called"), n, "")
+                break
+    for c in src.calls:
+        if tables.CARRIES_CODE.match(c.name) and c.args:
+            add("carries-code", (), AUTO if NET in c.all().tags else (), c.line, c.scope, what=c.name)
+            break
+
     _reverse_shell(src, net, process, add)
     return out
 
@@ -236,6 +252,9 @@ def _network(c: Call, add: Callable[..., None]) -> None:
     tags = c.all().tags if c.name.rpartition(".")[2] != "getaddrinfo" else frozenset()
     if SECRET in tags:
         add("secret-theft", ("install", "startup", "import", "called"), (), c.line, c.scope, what="")
+    body = [*c.args, *(v for k, v in c.kwargs.items() if k not in ("headers", "auth", "cookies"))]
+    if any(LOGINS in a.tags for a in body):
+        add("logins-sent", QUIET, ("import", "called"), c.line, c.scope)
     if CLIP in tags:
         add("watches", AUTO, ("called",), c.line, c.scope)
     if ENV in tags:

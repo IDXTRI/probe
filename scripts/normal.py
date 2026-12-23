@@ -7,6 +7,7 @@ Archives come straight from the registries and are kept in .cache/, with the exa
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -89,7 +90,7 @@ def main() -> None:
         pins[f"{reg}:{n}"] = json.loads((CACHE / reg / n.replace("/", "__") / "done").read_text())[0][2]
     PINS.write_text(json.dumps(pins, indent=1, sort_keys=True) + "\n")
     start = time.perf_counter()
-    with ProcessPoolExecutor(6) as pool:
+    with ProcessPoolExecutor(int(os.environ.get("PROBE_WORKERS", "2"))) as pool:
         rows = list(pool.map(check, files))
     took = time.perf_counter() - start
     names = {(r["name"]) for r in rows}

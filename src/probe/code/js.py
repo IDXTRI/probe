@@ -7,7 +7,28 @@ import tree_sitter_javascript
 from tree_sitter import Language, Node, Parser
 
 from . import tables
-from .events import DECODED, ENV, HERE, MIXED, TYPED, UNKNOWN, Call, Source, Text, Value, concat, decode, merge, split_address, widen
+from .events import (
+    DATE,
+    DECODED,
+    ENV,
+    FIXED,
+    HERE,
+    LOGINS,
+    MIXED,
+    NOW,
+    TYPED,
+    UNKNOWN,
+    Call,
+    Source,
+    Text,
+    Value,
+    by_date,
+    concat,
+    decode,
+    merge,
+    split_address,
+    widen,
+)
 
 LANG = Language(tree_sitter_javascript.language())
 FUNCTIONS = {"function_declaration", "function_expression", "arrow_function", "method_definition", "generator_function",
@@ -18,6 +39,8 @@ WHOLE = re.compile(r"(?i)^(env\w*|environ\w*|vars|data|body|payload|info|result|
 # Methods of texts, lists and streams: the result still holds what the object held
 KEEPS = re.compile(r"^(slice|substr|substring|split|replace|replaceAll|trim\w*|to[A-Z]\w*|concat|pad\w+|repeat|normalize|keys|values|sort|reverse|flat|flatMap|find\w*"
                    r"|at|shift|pop|push|splice|some|every|catch|finally|json|text|buffer|arrayBuffer|blob|end|write|send|pipe|encode|update|digest|final|read\w{0,4}|get\w{0,3}|next)$")
+COMPARE = {"==", "===", "!=", "!==", "<", ">", "<=", ">="}
+DATE_PART = re.compile(r"^get(UTC)?(Day|Date|Month|FullYear|Hours)$")
 MAX_STEPS = 700_000  # pieces of syntax to follow in one file, a few seconds of work
 SIMPLE = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
 
@@ -138,6 +161,10 @@ class Reader:
         if kind == "binary_expression":
             a, b = self.value(node.child_by_field_name("left")), self.value(node.child_by_field_name("right"))
             op = self.src(node.child_by_field_name("operator") or node)
+            if op in COMPARE:
+                if by_date(a, b, 1e12):
+                    self.out.clock.append((node.start_point[0] + 1, self.here))
+                return UNKNOWN if not a.tags and not b.tags else merge(a, b)
             if op == "+":
                 both = concat(a, b)
                 if both.text is None and re.search(r"[/\\]", a.text or b.text or ""):  # os.homedir() + "/.ssh/id_rsa": the known half still says a lot
@@ -204,6 +231,8 @@ class Reader:
             return Value(name=prop)
         if prop == "default" and base.name in tables.MODULES:
             return base
+        if LOGINS in base.tags and not WHOLE.match(prop) and not KEEPS.match(prop):
+            return Value(None, base.tags - {LOGINS}, f"{base.name or '?'}.{prop}")
         if ENV in base.tags and not WHOLE.match(prop):  # one named field of it, not all of it
             return Value(None, base.tags - {ENV} | tables.env_name_tags(prop), f"{base.name or '?'}.{prop}")
         if prop in ("value", "elements") and not base.name.startswith(("process", "Object")):
@@ -327,6 +356,12 @@ class Reader:
             return Value(tags=got.tags | source)
         if method in ("readFile", "readFileSync", "createReadStream", "open", "openSync") and args:
             return Value(None, got.tags | tables.path_tags(args[0].text or "", got.tags), "file")
+        if name == "Date.now" or name == "Date" and not args:
+            return Value(tags=frozenset({NOW}))
+        if name in ("Date", "Date.UTC", "Date.parse") and args and (args[0].text or "")[:4].isdigit():
+            return Value(tags=frozenset({FIXED}))
+        if DATE_PART.match(method) and (NOW in recv.tags or "Date" in recv.name):
+            return Value(tags=frozenset({DATE}))
         if method in ("serialize", "serializeArray") or method == "val" and not args or name == "FormData":
             return Value(tags=got.tags | {TYPED})
         made = name if name and not name.startswith("?") else ""

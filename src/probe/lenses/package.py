@@ -27,7 +27,8 @@ WORK = 3_500_000  # pieces of code to follow in one package, about 20 seconds. C
 # A file without any of these words cannot trigger a rule that needs parsing.
 WORTH = re.compile(rb"exec|eval|Function|constructor|child_process|subprocess|spawn|popen|system|fetch|request|http|socket|net\b|environ|process\.env"
                    rb"|\.ssh|\.aws|\.npmrc|\.pypirc|Cookies|Login Data|wallet|b64|base64|fromCharCode|fromhex|marshal|zlib|chr\(|clipboard|pynput"
-                   rb"|urllib|rmtree|rmSync|\\x[0-9a-f]{2}\\x|getattr|__import__|import_module|require\(\s*[^'\"\s]", re.I)
+                   rb"|urllib|rmtree|rmSync|\\x[0-9a-f]{2}\\x|getattr|__import__|import_module|require\(\s*[^'\"\s]"
+                   rb"|pickle|\bdill\b|joblib|shelve|yaml\.(unsafe|full)_load|bc1|credentials|weekday\(|\.today\(|datetime\.now|getDay\(|getUTCDay\(", re.I)
 # Start-up lines that setuptools itself writes, recognised by their exact text with the names removed.
 ORDINARY_PTH: set[str] = {"278fa25816339998", "402eef4a633ee646", "55bd88f97cecff22"}
 STEPS = ("preinstall", "install", "postinstall")
@@ -326,6 +327,11 @@ class Package:
             done.update(more)
             for path in more:
                 self.code(path)
+        # One note about risky file formats is enough for a whole package
+        notes = [f for f in self.r.findings if f.rule == "carries-code" and f.level == "note"]
+        for f in notes[1:]:
+            notes[0].also.append(f.place)
+            self.r.findings.remove(f)
 
 
 def rank(when: str) -> int:

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 
-from .events import CLIP, DATA, ENV, HERE, HOST, LOOSE, NET, SECRET
+from .events import CLIP, DATA, ENV, HERE, HOST, LOGINS, LOOSE, NET, SECRET
 
 KEY = "key"  # one named credential from the environment: normal for an API client, odd during installation
 INSTALL_STEPS = {"install", "develop", "build_py", "build_ext", "egg_info", "sdist", "bdist_wheel", "build", "install_lib",
@@ -125,6 +125,10 @@ def autostart_place(text: str) -> str:
     return next((label for label, p in AUTOSTART if p.search(text)), "")
 
 
+# ~/.sometool/credentials.json: reading it is ordinary for that tool. Sending all of it somewhere is not.
+LOGIN_FILE = re.compile(r"(^|[/\\~{}])\.[\w.-]+[/\\]([\w.-]+[/\\])*(credentials?|creds|secrets?)(\.(json|ya?ml|toml|ini|db|cfg))?$", re.I)
+# Formats that can carry code. Opening such a file from a stranger runs it.
+CARRIES_CODE = re.compile(r"^(pickle|cPickle|_pickle|dill|cloudpickle|joblib|marshal|jsonpickle)\.(loads?|decode)$|^(pickle|dill)\.Unpickler$|^shelve\.open$|^yaml\.(unsafe_load|full_load)$")
 DATA_FILE = re.compile(r"\.(json|ya?ml|toml|xml|csv|txt|dat|data|bin|db|pkl|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|wav|mp3|md|lock|map|cache)$", re.I)
 
 
@@ -132,6 +136,8 @@ def path_tags(text: str, near: frozenset[str] = frozenset()) -> frozenset[str]:
     """What reading this path gives. "near" are the tags of the path itself."""
     if text and secret_place(text):
         return frozenset({SECRET})
+    if text and LOGIN_FILE.search(text):
+        return frozenset({LOGINS})
     # package.json is ordinary to read: tools take their version number from it.
     ours = text and DATA_FILE.search(text) and not text.endswith("package.json")
     return frozenset({DATA if HERE in near else LOOSE}) if ours else frozenset()
