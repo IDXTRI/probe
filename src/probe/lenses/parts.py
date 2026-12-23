@@ -101,6 +101,7 @@ def affected(program: Program, version: str) -> list[Hole]:
 
 # Real programs often keep the version on its own and put the sentence together when they print it.
 APART = {
+    "Samba": (_p(rb"(?i)samba"), _p(rb"(?<![\w.])Version ([34]\.\d{1,2}\.\d{1,2})\0")),
     "Dropbear SSH": (_p(rb"Dropbear (?:server |sshd )?v%s|SSH-2\.0-dropbear"), _p(rb"(?<![\w.])(20[12]\d\.\d\d|0\.[45]\d)\0")),
     "dnsmasq": (_p(rb"[Dd]nsmasq version %s|dnsmasq-%s"), _p(rb"(?<![\w.%-])(2\.\d\d)(?:rc\d+|test\d+)?\0")),
 }

@@ -1,6 +1,7 @@
-"""Planted problems found and missed. Usage: python scripts/score.py [-v] [--second]
+"""Planted problems found and missed. Usage: python scripts/score.py [-v] [--second | --third]
 
 --second checks the later set in tests/blind_samples_2.py, which has only harmless packages and clean images.
+--third checks the settings of 12 more devices in tests/blind_samples_3.py, which has firmware only.
 
 The samples in tests/blind_samples.py were written by a separate AI agent that was told not to look at the detector.
 A package counts as found when the result is "stop" or "look". A firmware problem counts when a finding points at its file.
@@ -15,6 +16,7 @@ ROOT = Path(__file__).parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 import blind_samples as blind  # noqa: E402
 import blind_samples_2 as second  # noqa: E402
+import blind_samples_3 as third  # noqa: E402
 
 from probe.model import Entry, Report  # noqa: E402
 from probe.scan import scan_tree  # noqa: E402
@@ -23,6 +25,8 @@ from probe.unpack import Tree  # noqa: E402
 verbose = "-v" in sys.argv
 if "--second" in sys.argv:
     blind = second
+if "--third" in sys.argv:
+    blind = third
 
 
 def tree(files: dict[str, str | bytes], links: dict[str, str] | None = None) -> Tree:
@@ -36,7 +40,7 @@ def brief(r: Report) -> str:
 
 
 missed, stops = [], 0
-for s in blind.SUSPICIOUS:
+for s in getattr(blind, "SUSPICIOUS", []):
     r = scan_tree(s.name, tree(dict(s.files)))
     stops += r.verdict == "stop"
     if r.verdict == "nothing":
@@ -44,7 +48,7 @@ for s in blind.SUSPICIOUS:
         if verbose:
             print(f"MISSED {s.name} [{s.kind}] {s.problem}\n       {brief(r)}")
 alarms = []
-for s in blind.HARMLESS:
+for s in getattr(blind, "HARMLESS", []):
     r = scan_tree(s.name, tree(dict(s.files)))
     if r.verdict != "nothing":
         alarms.append((r.verdict, s.name))
@@ -66,9 +70,10 @@ for f in blind.FIRMWARE:
         extra += bad
         if verbose and bad:
             print(f"ALARM  {f.name}: {brief(r)}")
-n = len(blind.SUSPICIOUS)
+n = len(getattr(blind, "SUSPICIOUS", []))
+harmless = len(getattr(blind, "HARMLESS", []))
 clean = sum(not f.problems for f in blind.FIRMWARE)
 print(f"packages with a planted problem: {n - len(missed)} of {n} found ({stops} as stop), {len(missed)} missed: {[s.name for s in missed]}")
-print(f"harmless look-alike packages:    {len(alarms)} of {len(blind.HARMLESS)} false alarms: {alarms}")
+print(f"harmless look-alike packages:    {len(alarms)} of {harmless} false alarms: {alarms}")
 print(f"planted firmware problems:       {found} of {total} found")
 print(f"clean firmware:                  {len(extra)} false alarms in {clean} images")

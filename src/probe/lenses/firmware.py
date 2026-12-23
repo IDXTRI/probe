@@ -10,7 +10,7 @@ from .. import crypt, squashfs, unpack
 from ..code import rules, shell
 from ..model import Entry, Fact, Finding, Gap, Part, Report
 from ..unpack import MB, Budget, Tree
-from . import parts
+from . import parts, sections
 
 KB = 1024
 KEY = re.compile(rb"-----BEGIN ((?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY)-----")
@@ -301,7 +301,12 @@ class Device:
             if re.search(r"--dport\s+(22|23|80|443|8080|7547|2323)\b.*-j\s+ACCEPT", command) and re.search(r"-i\s*(eth0|wan|ppp|eth1|vlan2)\S*|\bWAN\b", command):
                 self.add("open-to-internet", "stop", path, line, command)
             if m := re.search(r"\b(?:echo|printf)\s+(?:-e\s+)?[\"']?([\w-]+):([^\s\"'|\\]+)(?:\\n)?[\"']?\s*\|\s*chpasswd", command):
-                self.add("setting-password", "stop", path, line, command, what=f"{m[1]} / {m[2]}")
+                word: str | None = m[2]
+                if v := re.fullmatch(r"\$\{?(\w+)\}?", m[2]):  # a variable: typed in by the owner, made at random, or fixed further up?
+                    fixed = re.search(rf"""(?m)^\s*(?:export\s+|local\s+)?{v[1]}=(["']?)([\w.@!#%+-]+)\1\s*(?:[;#].*)?$""", text)
+                    word = fixed[2] if fixed else None
+                if word and "$(" not in word:
+                    self.add("setting-password", "stop", path, line, command, what=f"{m[1]} / {word}")
 
     def web(self, path: str, text: str) -> None:
         """A page script that passes something from the visitor's request to a shell."""
@@ -334,7 +339,7 @@ class Device:
 
     def settings(self, path: str, text: str) -> None:
         if not TEXT_PLACES.search(path) or re.search(r"\.(css|svg|html?|js|md|txt|po|lmo|json\.gz|c|h|map|pem|crt|key)$|(^|/)(passwd|shadow|group|services|protocols)$|/licen[cs]e", path, re.I):
-            if not re.search(r"\.(txt|conf|cfg|ini)$", path) or "licen" in path.lower():
+            if not re.search(r"\.(txt|conf|cfg|ini|prop)$", path) or "licen" in path.lower():
                 return
         for n, row in enumerate(text.splitlines()[:20_000], 1):
             if len(row) > 2000:
@@ -343,6 +348,13 @@ class Device:
             if not bare or bare[0] in "#;" or bare.startswith("//"):
                 continue
             self.setting(path, n, bare)
+        if text.startswith("#!") or CODE.search(path) and not path.endswith(".json"):
+            return
+        rows = text.splitlines()
+        have = {(f.rule, line) for f in self.r.findings if f.path == path for line in (f.line, *(int(p.rpartition(":")[2]) for p in f.also if p[-1:].isdigit()))}
+        for rule, level, n in sections.judge(path, text):
+            if (rule, n) not in have:
+                self.add(rule, level, path, n, rows[n - 1].strip() if n <= len(rows) else "")
 
     def setting(self, path: str, n: int, row: str) -> None:
         m = SECRET_LINE.search(row) or SECRET_INSIDE.search(row)

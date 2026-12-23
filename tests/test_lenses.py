@@ -9,7 +9,9 @@ from probe import crypt
 from probe.code import rules
 from probe.lenses import parts
 from probe.lenses.names import near
-from probe.scan import scan_bytes, scan_folder
+from probe.model import Entry
+from probe.scan import scan_bytes, scan_folder, scan_tree
+from probe.unpack import Tree
 
 DATA = Path(__file__).parent / "data"
 
@@ -227,3 +229,43 @@ def test_formats_that_carry_code_are_one_quiet_note() -> None:
     r = scan_bytes("a", wheel({"sample/a.py": body, "sample/b.py": body}))
     assert r.verdict == "nothing" and [f.rule for f in r.findings] == ["carries-code"]
     assert rules_in(wheel({"sample/a.py": f"import pickle, requests\npickle.loads(requests.get('{HOST}').content)\n"}))["carries-code"] == "look"
+
+
+def settings_rules(path: str, text: str) -> dict[str, str]:
+    r = scan_tree("a", Tree({path: Entry(text.encode())}))
+    return {f.rule: f.level for f in r.findings}
+
+
+def test_settings_are_read_as_a_group() -> None:
+    door = "config rule\n\toption src 'wan'\n\toption dest_port '{}'\n\toption target '{}'\n"
+    assert settings_rules("etc/config/firewall", door.format("80 443", "ACCEPT")) == {"open-to-internet": "stop"}
+    assert settings_rules("etc/config/firewall", door.format("68", "ACCEPT")) == {}
+    assert settings_rules("etc/config/firewall", door.format("80 443", "DROP")) == {}
+    video = "[rtsp]\nenable={}\nlisten={}\nport=554\nauth={}\n"
+    assert settings_rules("etc/cam/s.ini", video.format(1, "0.0.0.0", "none")) == {"no-login": "stop"}
+    assert settings_rules("etc/cam/s.ini", video.format(1, "127.0.0.1", "none")) == {}
+    assert settings_rules("etc/cam/s.ini", video.format(0, "0.0.0.0", "none")) == {}
+    assert settings_rules("etc/cam/s.ini", video.format(1, "0.0.0.0", "digest")) == {}
+    api = '{"api": {"enabled": true, "bind": "%s", "require_auth": false}}'
+    assert settings_rules("etc/plug/a.json", api % "0.0.0.0") == {"no-login": "look"}
+    assert settings_rules("etc/plug/a.json", api % "127.0.0.1") == {}
+    share = "[global]\n  map to guest = Bad User\n[{}]\n  path = /srv\n  guest ok = yes\n"
+    assert settings_rules("etc/samba/smb.conf", share.format("files")) == {"no-login": "look"}
+    assert settings_rules("etc/samba/smb.conf", share.format("printers")) == {}
+    adb = "ro.adb.secure={}\npersist.adb.tcp.port={}\n"
+    assert settings_rules("system/etc/default.prop", adb.format(0, 5555)) == {"open-shell": "stop"}
+    assert settings_rules("system/etc/default.prop", adb.format(1, 5555)) == settings_rules("system/etc/default.prop", adb.format(0, 0)) == {}
+
+
+def test_weak_encryption_only_when_it_is_switched_on() -> None:
+    assert settings_rules("etc/nginx/nginx.conf", "ssl_protocols SSLv3 TLSv1.2;\n") == {"old-encryption": "look"}
+    assert settings_rules("etc/nginx/nginx.conf", "ssl_protocols TLSv1.2 TLSv1.3;\n") == {}
+    assert settings_rules("etc/apache2/ssl.conf", "SSLProtocol all -SSLv3 -TLSv1\n") == {}
+    assert settings_rules("etc/ssh/sshd_config", "Ciphers aes128-ctr,3des-cbc\n") == {"old-encryption": "look"}
+    assert settings_rules("etc/ssh/sshd_config", "Ciphers -3des-cbc,arcfour\n") == {}
+
+
+def test_a_password_the_owner_types_is_not_fixed() -> None:
+    line = 'echo "admin:$pw" | chpasswd\n'
+    assert "setting-password" not in settings_rules("usr/sbin/setup", "#!/bin/sh\nread -r pw\n" + line)
+    assert settings_rules("usr/sbin/setup", "#!/bin/sh\npw=letmein\n" + line)["setting-password"] == "stop"
