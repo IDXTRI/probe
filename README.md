@@ -61,9 +61,12 @@ False alarms on well-known real packages, where a "stop" is always wrong:
 | List | Packages | Wrongly told to stop | Asked to look |
 |---|---|---|---|
 | Never seen, first version | 100 | 6 | 6 |
-| Same list after fixing | 100 | 0 | 6 |
+| Same list now | 100 | 0 | 4 |
 | Second list, never seen, after the first round of fixes | 79 | 1 (prisma, fixed since) | 3 |
 | Third list, never seen, after the second round | 80 | 1 (pdm, fixed since) | 5 |
+| Fourth list, never seen, after the third round | 80 | 1 (kivy, left as it is) | 5 |
+
+kivy carries a bug-report tool that sends all environment variables to a public page, after asking. PROBE does not notice the question.
 
 A second set of 20 unseen harmless packages and 2 clean images gave no false alarm. There is no second blind set of packages with planted problems: the agent writing it was stopped by a safety filter. The devices in the second round have weak settings only, such as open doors, old programs and default passwords, and no attack code.
 
@@ -73,7 +76,7 @@ A second set of 20 unseen harmless packages and 2 clean images gave no false ala
 
 **Broken files:** about 117,000 randomly damaged packages and images, no crash and no hang.
 
-Run them yourself with `python scripts/score.py` and `python scripts/normal.py last -v` (it downloads the packages first). How the scores were kept honest is in [docs/DECISIONS.md](docs/DECISIONS.md).
+Run them yourself with `python scripts/score.py`, `python scripts/score.py --third` and `python scripts/normal.py newest -v` (it downloads the packages first). How the scores were kept honest is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## Limits
 

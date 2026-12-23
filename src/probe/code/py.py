@@ -27,6 +27,7 @@ from .events import (
     decode,
     merge,
     split_address,
+    told,
     widen,
 )
 
@@ -145,9 +146,9 @@ class Reader(ast.NodeVisitor):
             return out
         if isinstance(node, ast.Compare):
             left = self.value(node.left)
-            for right in node.comparators:
+            for op, right in zip(node.ops, node.comparators, strict=True):
                 other = self.value(right)
-                if by_date(left, other, 1.5e9):
+                if by_date(left, other, 1.5e9, isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE))):
                     self.out.clock.append((node.lineno, self.here))
                 left = other
             return UNKNOWN
@@ -222,7 +223,7 @@ class Reader(ast.NodeVisitor):
                 and isinstance(fn.value, ast.Name) and everything.tags - recv.tags:
             self.vars[-1][fn.value.id] = Value(None, everything.tags, recv.name)
         if any(a.tags for a in args):
-            self.params[method] = widen(self.params.get(method, []), args)
+            self.params[method] = [told(method, t) for t in widen(self.params.get(method, []), args)]
         if method in self.returns:
             everything = everything.tagged(*self.returns[method])
         self.out.calls.append(call)
@@ -382,7 +383,7 @@ class Reader(ast.NodeVisitor):
     def visit_Return(self, node: ast.Return) -> None:
         v = self.value(node.value)
         if v.tags and self.here:
-            self.returns[self.here] = self.returns.get(self.here, frozenset()) | v.tags
+            self.returns[self.here] = self.returns.get(self.here, frozenset()) | told(self.here, v.tags)
 
     def visit_If(self, node: ast.If) -> None:
         self.value(node.test)

@@ -16,6 +16,7 @@ from .events import (
     LOGINS,
     MIXED,
     NOW,
+    TIME,
     TYPED,
     UNKNOWN,
     Call,
@@ -27,6 +28,7 @@ from .events import (
     decode,
     merge,
     split_address,
+    told,
     widen,
 )
 
@@ -162,7 +164,7 @@ class Reader:
             a, b = self.value(node.child_by_field_name("left")), self.value(node.child_by_field_name("right"))
             op = self.src(node.child_by_field_name("operator") or node)
             if op in COMPARE:
-                if by_date(a, b, 1e12):
+                if by_date(a, b, 1e12, "=" not in op or op in ("<=", ">=")):
                     self.out.clock.append((node.start_point[0] + 1, self.here))
                 return UNKNOWN if not a.tags and not b.tags else merge(a, b)
             if op == "+":
@@ -235,6 +237,8 @@ class Reader:
             return Value(None, base.tags - {LOGINS}, f"{base.name or '?'}.{prop}")
         if ENV in base.tags and not WHOLE.match(prop):  # one named field of it, not all of it
             return Value(None, base.tags - {ENV} | tables.env_name_tags(prop), f"{base.name or '?'}.{prop}")
+        if DATE in base.tags:  # nothing about a date is itself a date
+            base = Value(base.text, base.tags - TIME, base.name, base.hidden)
         if prop in ("value", "elements") and not base.name.startswith(("process", "Object")):
             return Value(None, base.tags | {TYPED})
         name = f"{base.name}.{prop}" if base.name else f"?.{prop}"
@@ -301,7 +305,7 @@ class Reader:
         local = self.src(fn) if fn is not None and fn.type == "identifier" else method if name.startswith("this.") else ""
         if local:
             if any(a.tags for a in args):
-                self.params[local] = widen(self.params.get(local, []), args)
+                self.params[local] = [told(local, t) for t in widen(self.params.get(local, []), args)]
             if any(ENV in a.tags for a in args) and not any(ENV in a.tags and not self.picks(local, i) for i, a in enumerate(args)):
                 given = Value(given.text, given.tags - {ENV}, given.name, given.hidden)
             given = given.tagged(*self.returns.get(local, ()))
@@ -448,7 +452,7 @@ class Reader:
             else:
                 out = self.value(body)
                 if out.tags and name:
-                    self.returns[name] = out.tags
+                    self.returns[name] = told(name, out.tags)
         self.vars.pop()
         if not run:
             self.scope.pop()
@@ -499,7 +503,7 @@ class Reader:
         elif kind == "return_statement":
             v = self.value(node.named_children[0]) if node.named_children else UNKNOWN
             if v.tags and self.here:
-                self.returns[self.here] = self.returns.get(self.here, frozenset()) | v.tags
+                self.returns[self.here] = self.returns.get(self.here, frozenset()) | told(self.here, v.tags)
         elif kind == "if_statement" and "require.main" in self.src(node.child_by_field_name("condition") or node)[:200]:
             self.scope.append("__main__")
             self.walk(node)

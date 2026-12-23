@@ -206,6 +206,7 @@ def test_waiting_for_a_date() -> None:
     assert "waits-for-date" in rules_of("if (Date.now() > new Date('2027-01-01')) { console.log(1); }")
     assert "waits-for-date" not in rules_of("const t = Date.now();\nif (Date.now() - t > 5000) { console.log('slow'); }")
     assert "waits-for-date" not in rules_of("console.log('(c) ' + new Date().getFullYear());")
+    assert "waits-for-date" not in rules_of("const h = new Date().getHours();\nconsole.log((h < 10 ? '0' : '') + h);")
     body = "import datetime, shutil\nif datetime.date.today().month == 4:\n    {}\n"
     assert "waits-for-date" in rules_in(wheel({"sample/a.py": body.format("open('x', 'w').write('')")}))
     assert "waits-for-date" not in rules_in(wheel({"sample/a.py": body.format("season = 'spring'")}))
@@ -269,3 +270,10 @@ def test_a_password_the_owner_types_is_not_fixed() -> None:
     line = 'echo "admin:$pw" | chpasswd\n'
     assert "setting-password" not in settings_rules("usr/sbin/setup", "#!/bin/sh\nread -r pw\n" + line)
     assert settings_rules("usr/sbin/setup", "#!/bin/sh\npw=letmein\n" + line)["setting-password"] == "stop"
+
+
+def test_a_date_does_not_spread_through_compressed_code() -> None:
+    code = "function n(e){return e<10?'0'+e:e}function t(){return n((new Date).getHours())}var r=[1];if(n(r.length)===3){console.log(t())}"
+    assert "waits-for-date" not in rules_in(npm({"i.js": code}, scripts={"postinstall": "node i.js"}))
+    helper = "function isTheDay(day) { return day === 3; }\nif (isTheDay(new Date().getDay())) { console.log(1); }"
+    assert "waits-for-date" in rules_in(npm({"i.js": helper}, scripts={"postinstall": "node i.js"}))

@@ -52,6 +52,14 @@ def widen(old: list[frozenset[str]], args: list[Value]) -> list[frozenset[str]]:
     return [(old[i] if i < len(old) else none) | (args[i].tags if i < len(args) else none) for i in range(n)]
 
 
+TIME = frozenset({NOW, DATE, FIXED})
+
+
+def told(name: str, tags: frozenset[str]) -> frozenset[str]:
+    """Marks that pass through a function. Compressed code calls many functions "n", so a date must not spread by such a name."""
+    return tags - TIME if len(name) < 3 else tags
+
+
 HALF_HOST = re.compile(r"^(https?|wss?)://[\w.-]*[\w-]$")
 
 
@@ -60,10 +68,11 @@ def split_address(a: Value, b: Value) -> bool:
     return bool(a.text and b.text and HALF_HOST.match(a.text) and re.match(r"^\.?[\w-]+(\.[\w-]+)*\.[a-z]{2,}(/|$)|^\.[a-z]{2,}(/|$)", b.text))
 
 
-def by_date(a: Value, b: Value, moment: float) -> bool:
-    """weekday == 3, or now > a moment written into the code. Measuring how long something took is not that."""
+def by_date(a: Value, b: Value, moment: float, order: bool = False) -> bool:
+    """weekday == 3, or now > a moment written into the code. Measuring how long something took is not that,
+    and neither is putting a zero in front of hours below 10."""
     for x, y in ((a, b), (b, a)):
-        if DATE in x.tags and y.text is not None and y.text.isdigit() and not y.tags:
+        if DATE in x.tags and y.text is not None and y.text.isdigit() and not y.tags and not (order and y.text in ("9", "10")):
             return True
         if NOW in x.tags and NOW not in y.tags and (FIXED in y.tags or (y.text or "").isdigit() and float(y.text or 0) >= moment):
             return True

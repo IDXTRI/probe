@@ -50,7 +50,7 @@ If you do this for a living, use those. PROBE is for the person about to press E
 7. A second round of work followed: hiding places, damaged files, the prisma alarm. The detector was committed again (`f97b536`) and another new list of 80 well-known packages was scored once: 1 wrong stop (pdm). Only that alarm was fixed afterwards, by looking at whether Python would really run a start-up file from where it lies.
 
 8. Third round (2026-12-23): four rules for the samples still missed, committed as `043b4e0`. After that commit, 12 new devices (`tests/blind_samples_3.py`, 8 with weak settings and 4 clean) were scored once. They were written by a separate agent that was told not to open this project. The script counted 21 of 32. One of those was a finding about another line in the same file, so the README says 20. The devices were then used for fixing, and each of the 32 was compared with its finding by hand.
-9. NEWEST
+9. After the same commit, a fourth list of 80 well-known packages was scored once: 1 wrong stop (kivy) and 5 to look at. Nothing was adjusted on it. Rerunning the older lists showed one new false alarm (bower: a zero in front of hours below 10), and that was fixed.
 
 A second set of planted problems was planned too. The agent writing it was stopped by a safety filter, and nobody tried to get around that. So there is no blind number for how well the fixed version finds new tricks in packages.
 
