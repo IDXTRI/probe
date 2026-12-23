@@ -30,6 +30,11 @@ If you do this for a living, use those. PROBE is for the person about to press E
 - **A name close to a famous one is only a note,** unless the package also runs code during installation.
 - **A work limit per package,** counted in pieces of code and not in seconds, so the result is the same on every computer. Code that runs by itself is read first, so filling a package with junk does not hide an install script.
 - **How a file is started decides what it is.** `node readme.txt` runs a text file as code, so the ending proves nothing. PROBE follows install commands, `npm run` chains, `cd`, entry points, workers and packages carried inside, and reads whatever they start.
+- **Waiting for a date** is reported only in code that runs by itself. Measuring time or printing the year is ordinary.
+- **A whole login file is not one login.** A tool that sends one token to its own service is ordinary. Sending the whole file is worth a look.
+- **Formats that carry code are a note.** Calls like `pickle.load` are in 58 of 196 well-known Python packages, and a warning people learn to ignore is worse than none. It becomes "look" when the content comes straight from the internet.
+- **Settings are read in groups.** `auth=none` says nothing alone. In a section that listens on every address, it means anyone can come in.
+- **Reading is bounded.** A made-up line of 2,000 brackets once took 55 ms, enough to stall PROBE with a small file. Hostile lines are now part of the tests.
 - **The name** stands for Package, ROuter and Binary Examiner.
 - **Warm light page by default,** with a dark switch. The page may not load or send anything (a strict content policy), because it shows text from hostile files.
 - **Samples are inert.** Ours and the blind ones stop at their first line and point to `.invalid` addresses. They are kept as text inside Python files, so nobody can install one by accident.
@@ -44,7 +49,10 @@ If you do this for a living, use those. PROBE is for the person about to press E
 6. Later the firmware part met its first real image, OpenWrt 25.12.7 for the Archer C7 v5 (checksum verified, not included here). The first result was 1 right finding out of 26. The rules were then fixed on that same image, so its clean result now is not a blind score.
 7. A second round of work followed: hiding places, damaged files, the prisma alarm. The detector was committed again (`f97b536`) and another new list of 80 well-known packages was scored once: 1 wrong stop (pdm). Only that alarm was fixed afterwards, by looking at whether Python would really run a start-up file from where it lies.
 
-A second set of planted problems was planned too. The agent writing it was stopped by a safety filter, and I did not try to get around that. So there is no blind number for how well the fixed version finds new tricks.
+8. Third round (2026-12-23): four rules for the samples still missed, committed as `043b4e0`. After that commit, 12 new devices (`tests/blind_samples_3.py`, 8 with weak settings and 4 clean) were scored once. They were written by a separate agent that was told not to open this project. The script counted 21 of 32. One of those was a finding about another line in the same file, so the README says 20. The devices were then used for fixing, and each of the 32 was compared with its finding by hand.
+9. NEWEST
+
+A second set of planted problems was planned too. The agent writing it was stopped by a safety filter, and nobody tried to get around that. So there is no blind number for how well the fixed version finds new tricks in packages.
 
 The one remaining alarm on a clean image is a private key in the firmware, marked by the sample's author as harmless. PROBE still reports it, because a key inside a firmware file is the same in every device.
 

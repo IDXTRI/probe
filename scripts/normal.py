@@ -1,7 +1,7 @@
-"""False alarms on well-known packages. Usage: python scripts/normal.py tune|second|fresh|last [-v]
+"""False alarms on well-known packages. Usage: python scripts/normal.py tune|second|fresh|last|newest [-v]
 
 "tune" is the list the rules were adjusted on. "second" was scored once with the frozen detector, then used for adjusting too.
-"fresh" and "last" were each chosen after a freeze and scored once, "fresh" before the second round of work and "last" after it.
+"fresh" and "last" were each chosen after a freeze and scored once, "fresh" before the second round of work and "last" after it. "newest" came after the third round.
 Archives come straight from the registries and are kept in .cache/, with the exact versions in scripts/normal-versions.json.
 """
 from __future__ import annotations
@@ -52,6 +52,15 @@ LISTS = {
         "pypi": "sentry-sdk loguru structlog httptools uvloop hypercorn locust robotframework behave hypothesis faker factory-boy "
                 "pyarrow polars duckdb dask xarray numba statsmodels lightgbm xgboost transformers tokenizers datasets torchmetrics gradio "
                 "ansible-lint salt supervisor glances streamlink yt-dlp gallery-dl pipx pipenv pdm uv hatch virtualenvwrapper ptpython",
+    },
+    "newest": {
+        "npm": "express-session multer argon2 typeorm kafkajs amqplib mqtt @grpc/grpc-js @nestjs/cli cordova ionic electron-builder "
+               "electron-updater ssh2 degit create-react-app create-vite cross-env dotenv-cli env-cmd bufferutil leveldown node-pre-gyp "
+               "@mapbox/node-pre-gyp prebuild-install core-util-is karma testcafe nightwatch webdriverio appium selenium-webdriver "
+               "localtunnel ngrok systeminformation node-cron ffmpeg-static phantomjs-prebuilt clipboardy trash",
+        "pypi": "pyinfra flit cibuildwheel cx-Freeze mss airflow-code-editor ipykernel pycryptodome pyopenssl asyncssh netmiko napalm "
+                "scrapy-splash requests-oauthlib python-dotenv schedule apscheduler dramatiq rq huey pyserial pyusb bleak pygame arcade "
+                "kivy textual prompt-toolkit xonsh thefuck httpie mycli pgcli litecli cookiecutter copier dvc wandb mlflow comet-ml",
     },
 }
 

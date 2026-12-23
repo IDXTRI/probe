@@ -33,7 +33,7 @@ Levels: **stop** is something that harms you if it runs, **look** is your call, 
 ## Firmware lens
 
 1. Search the whole image for known pieces, unpack them, and unpack what is inside those.
-2. Read the resulting files: accounts, keys, start-up scripts, settings, version texts in programs.
+2. Read the resulting files: accounts, keys, start-up scripts, settings, version texts in programs. `sections.py` reads settings that belong together, such as one firewall rule or one JSON object.
 3. Long stretches of noise are reported as "maybe encrypted". An image we cannot open is never shown as fine without saying so.
 
 ## Adding a lens

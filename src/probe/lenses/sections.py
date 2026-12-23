@@ -5,13 +5,15 @@ import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any
 
 ON = {"1", "on", "yes", "true", "enable", "enabled"}
 OFF = {"0", "off", "no", "false", "disable", "disabled", "none"}
 AT_HOME = re.compile(r"^(127\.|localhost\b|::1|\[::1\]|/|unix:)")  # only programs on the device itself can reach it
 ADMIN_PORTS = {"21", "22", "23", "80", "443", "445", "554", "2323", "7547", "8000", "8080", "8081", "8443", "8888", "9000", "37777"}
-HEAD = re.compile(r"^\[+\s*([^\]]+?)\s*\]+$|^config\s+(\S+.*)$")
+HEAD = re.compile(r"^\[{1,3}([^\[\]]+)\]{1,3}$|^config\s+(\S.*)$")
+LINES, OBJECTS = 5000, 2000  # a settings file is short; a file made to waste time is not
 PAIR = re.compile(r"""^(?:(?:option|list|set|export)\s+)?["']?(?:([\w.\- ]*?[\w.\-])["']?\s*[=:]|([\w.\-]+)["']?\s)\s*(.*)$""")
 
 
@@ -57,16 +59,16 @@ def _json(value: Any, name: str, text: str) -> Iterator[Section]:
 def read(text: str) -> list[Section]:
     if text.lstrip()[:1] == "{":
         try:
-            return list(_json(json.loads(text), "", text))
+            return list(islice(_json(json.loads(text), "", text), OBJECTS))
         except (ValueError, RecursionError):
             return []
     out = [Section("")]
-    for n, row in enumerate(text.splitlines()[:20_000], 1):
+    for n, row in enumerate(text.splitlines()[:LINES], 1):
         row = row.strip()
         if not row or row[0] in "#;" or len(row) > 2000:
             continue
         if m := HEAD.match(row):
-            out.append(Section((m[1] or m[2]).strip("'\"").lower(), n))
+            out.append(Section((m[1] or m[2]).strip("'\" ").lower(), n))
         elif m := PAIR.match(row):
             out[-1].rows.append(((m[1] or m[2]).lower(), _clean(m[3]), n))
     return out
@@ -121,7 +123,7 @@ def _login(path: str, base: str, s: Section) -> Iterator[tuple[str, str, int]]:
 
 
 def _old_encryption(base: str, text: str) -> Iterator[tuple[str, str, int]]:
-    for n, row in enumerate(text.splitlines()[:20_000], 1):
+    for n, row in enumerate(text.splitlines()[:LINES], 1):
         row = row.partition("#")[0].strip().rstrip(";")
         if m := re.match(r"(?i)(ssl_protocols|SSLProtocol|tls_?versions?|ssl_?min\w*|tls_?min\w*|min_?tls\w*)[\s=:\"']+(.+)", row):
             on = {w.lower().lstrip("+") for w in re.split(r"[\s,\"']+", m[2]) if w and w[0] not in "-!"}

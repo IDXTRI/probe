@@ -136,7 +136,7 @@ def path_tags(text: str, near: frozenset[str] = frozenset()) -> frozenset[str]:
     """What reading this path gives. "near" are the tags of the path itself."""
     if text and secret_place(text):
         return frozenset({SECRET})
-    if text and LOGIN_FILE.search(text):
+    if text and LOGIN_FILE.search(text[-300:]):
         return frozenset({LOGINS})
     # package.json is ordinary to read: tools take their version number from it.
     ours = text and DATA_FILE.search(text) and not text.endswith("package.json")
